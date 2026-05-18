@@ -1,0 +1,24 @@
+{
+  "name": "parallel-maven-tests",
+  "version": "0.1.0",
+  "description": "Timing-based parallel test execution for Maven projects on GitHub Actions.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "capture-fixtures": "node scripts/capture-fixtures.js",
+    "lint": "node --check scripts/split.js && node --check scripts/merge.js"
+  },
+  "dependencies": {
+    "fast-xml-parser": "4.5.0"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "2.1.8",
+    "vitest": "2.1.8"
+  }
+}

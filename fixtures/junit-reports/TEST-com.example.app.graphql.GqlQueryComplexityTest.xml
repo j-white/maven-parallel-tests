@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="com.example.app.graphql.GqlQueryComplexityTest" time="0.611" tests="2" errors="0" skipped="0" failures="0">
+  <testcase name="canReturn404ForRoot" classname="com.example.app.graphql.GqlQueryComplexityTest" time="0.55">
+    <system-out><![CDATA[(truncated for fixture)]]></system-out>
+  </testcase>
+  <testcase name="canLimitQueryComplexity" classname="com.example.app.graphql.GqlQueryComplexityTest" time="0.061">
+    <system-out><![CDATA[(truncated for fixture)]]></system-out>
+  </testcase>
+</testsuite>

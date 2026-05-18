@@ -1,0 +1,19 @@
+package org.acme;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class AlphaTest {
+
+    @Test
+    void cheap() throws Exception {
+        Thread.sleep(50);
+        assertEquals(2, 1 + 1);
+    }
+
+    @Test
+    void cheaper() {
+        assertEquals(4, 2 + 2);
+    }
+}

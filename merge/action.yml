@@ -1,0 +1,110 @@
+name: 'Parallel Maven Tests - Merge Reports'
+description: >-
+  Downloads every per-shard JUnit XML artifact, renders a unified GitHub Check,
+  aggregates per-class durations, and saves the refreshed timings dictionary
+  back to the cache so subsequent runs have an accurate baseline.
+author: 'parallel-maven-tests'
+
+inputs:
+  results-artifact-pattern:
+    description: 'Pattern matching per-shard results artifacts (default test-results-*).'
+    required: false
+    default: 'test-results-*'
+  cache-key-prefix:
+    description: 'Cache key prefix used by the setup action; must match for persistence to chain.'
+    required: false
+    default: 'maven-test-timings'
+  durations-dir:
+    description: 'Local directory used to write the refreshed durations.json.'
+    required: false
+    default: 'test-durations'
+  report-name:
+    description: 'Display name for the unified JUnit GitHub Check.'
+    required: false
+    default: 'Test Results'
+  fail-on-failure:
+    description: 'When true, exits non-zero if any aggregated test failed/errored.'
+    required: false
+    default: 'true'
+  publish-check:
+    description: 'When true, posts a unified JUnit summary via mikepenz/action-junit-report.'
+    required: false
+    default: 'true'
+
+outputs:
+  total:
+    description: 'Total test count across all shards.'
+    value: ${{ steps.merge.outputs.total }}
+  passed:
+    description: 'Passed test count.'
+    value: ${{ steps.merge.outputs.passed }}
+  failed:
+    description: 'Failed test count.'
+    value: ${{ steps.merge.outputs.failed }}
+  errors:
+    description: 'Error test count.'
+    value: ${{ steps.merge.outputs.errors }}
+  skipped:
+    description: 'Skipped test count.'
+    value: ${{ steps.merge.outputs.skipped }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Download all per-shard test results
+      uses: actions/download-artifact@v4
+      with:
+        pattern: ${{ inputs.results-artifact-pattern }}
+        path: ${{ github.workspace }}/.merged-test-results
+        merge-multiple: true
+
+    - name: Restore previous timings cache (for delta merge)
+      id: cache-restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ github.workspace }}/${{ inputs.durations-dir }}
+        key: ${{ inputs.cache-key-prefix }}-restore-${{ github.run_id }}
+        restore-keys: |
+          ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-
+          ${{ inputs.cache-key-prefix }}-${{ github.event.repository.default_branch }}-
+          ${{ inputs.cache-key-prefix }}-
+
+    - name: Publish unified JUnit report
+      if: inputs.publish-check == 'true'
+      uses: mikepenz/action-junit-report@5f47764eec0e1c1f19f40c8e60a5ba47e47015c5 # v5.5.1
+      with:
+        report_paths: ${{ github.workspace }}/.merged-test-results/**/TEST-*.xml
+        check_name: ${{ inputs.report-name }}
+        require_tests: true
+        detailed_summary: true
+        include_passed: false
+        fail_on_failure: ${{ inputs.fail-on-failure }}
+        comment: false
+
+    - name: Aggregate durations and counters
+      id: merge
+      shell: bash
+      env:
+        INPUT_REPORTS_DIR: ${{ github.workspace }}/.merged-test-results
+        INPUT_PREVIOUS_DURATIONS: ${{ github.workspace }}/${{ inputs.durations-dir }}/durations.json
+        INPUT_DURATIONS_OUTPUT: ${{ github.workspace }}/${{ inputs.durations-dir }}/durations.json
+      run: |
+        node "${GITHUB_ACTION_PATH}/../scripts/merge.js"
+
+    - name: Save refreshed timings cache
+      if: always() && github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ github.workspace }}/${{ inputs.durations-dir }}
+        key: ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-${{ github.sha }}
+
+    - name: Enforce overall pass/fail
+      if: inputs.fail-on-failure == 'true'
+      shell: bash
+      run: |
+        FAILED='${{ steps.merge.outputs.failed }}'
+        ERRORS='${{ steps.merge.outputs.errors }}'
+        if [[ "${FAILED:-0}" -gt 0 || "${ERRORS:-0}" -gt 0 ]]; then
+          echo "Aggregated failures: ${FAILED}, errors: ${ERRORS}" >&2
+          exit 1
+        fi

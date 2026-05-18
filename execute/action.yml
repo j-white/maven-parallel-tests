@@ -1,0 +1,116 @@
+name: 'Parallel Maven Tests - Execute Shard'
+description: >-
+  Downloads the shard inclusion file for this matrix index, optionally restores
+  a pre-built target/ artifact, runs Maven with the shard wired into
+  -Dsurefire.includesFile / -Dfailsafe.includesFile, and uploads the per-shard
+  JUnit XML reports for downstream aggregation. Always uploads results, even on
+  test failure.
+author: 'parallel-maven-tests'
+
+inputs:
+  split-index:
+    description: 'This runner''s zero-based shard index (from strategy.matrix.split-index).'
+    required: true
+  shards-artifact-name:
+    description: 'Artifact name produced by the setup action.'
+    required: false
+    default: 'parallel-test-shards'
+  maven-args:
+    description: >-
+      Maven goal(s) and arguments to run. The includesFile properties are
+      appended automatically. Examples: "test", "verify -Pintegration".
+    required: false
+    default: 'test'
+  maven-extra-args:
+    description: 'Additional flags appended to the mvn command (e.g. "-Dquarkus.container-image.build=false").'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Project root containing pom.xml. Defaults to GITHUB_WORKSPACE.'
+    required: false
+    default: ''
+  build-artifact-name:
+    description: >-
+      Optional artifact name containing a pre-built target/ directory uploaded
+      by an upstream init job. If set, it is downloaded into the working
+      directory before mvn runs (skips recompilation).
+    required: false
+    default: ''
+  results-artifact-prefix:
+    description: 'Prefix for the uploaded per-shard results artifact.'
+    required: false
+    default: 'test-results'
+  apply-failsafe-shard:
+    description: 'When true, also pass -Dfailsafe.includesFile so Failsafe respects the shard.'
+    required: false
+    default: 'true'
+
+outputs:
+  results-artifact-name:
+    description: 'Name of the per-shard results artifact uploaded by this action.'
+    value: ${{ inputs.results-artifact-prefix }}-${{ inputs.split-index }}
+  shard-file:
+    description: 'Path to the shard inclusion file resolved on this runner.'
+    value: ${{ steps.locate-shard.outputs.shard-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Download pre-built target/ artifact
+      if: inputs.build-artifact-name != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.build-artifact-name }}
+        path: ${{ inputs.working-directory == '' && format('{0}/target', github.workspace) || format('{0}/target', inputs.working-directory) }}
+
+    - name: Download shard inclusion files
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.shards-artifact-name }}
+        path: ${{ github.workspace }}/.parallel-test-shards
+
+    - name: Locate shard file
+      id: locate-shard
+      shell: bash
+      run: |
+        SHARD_FILE="${GITHUB_WORKSPACE}/.parallel-test-shards/shard-${{ inputs.split-index }}.txt"
+        if [[ ! -f "$SHARD_FILE" ]]; then
+          echo "Shard file not found: $SHARD_FILE" >&2
+          echo "Available files:" >&2
+          ls -la "${GITHUB_WORKSPACE}/.parallel-test-shards" >&2 || true
+          exit 1
+        fi
+        ASSIGNED=$(wc -l < "$SHARD_FILE" | tr -d ' ')
+        echo "shard-file=$SHARD_FILE" >> "$GITHUB_OUTPUT"
+        echo "assigned-tests=$ASSIGNED" >> "$GITHUB_OUTPUT"
+        echo "::group::Shard ${{ inputs.split-index }} assignment (${ASSIGNED} tests)"
+        cat "$SHARD_FILE"
+        echo "::endgroup::"
+
+    - name: Run Maven for this shard
+      shell: bash
+      working-directory: ${{ inputs.working-directory == '' && github.workspace || inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        SHARD_FILE="${{ steps.locate-shard.outputs.shard-file }}"
+        FAILSAFE_ARG=""
+        if [[ "${{ inputs.apply-failsafe-shard }}" == "true" ]]; then
+          FAILSAFE_ARG="-Dfailsafe.includesFile=$SHARD_FILE"
+        fi
+        # shellcheck disable=SC2086
+        mvn --batch-mode --no-transfer-progress \
+          ${{ inputs.maven-args }} \
+          -Dsurefire.includesFile="$SHARD_FILE" \
+          $FAILSAFE_ARG \
+          ${{ inputs.maven-extra-args }}
+
+    - name: Upload shard test results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.results-artifact-prefix }}-${{ inputs.split-index }}
+        path: |
+          ${{ inputs.working-directory == '' && github.workspace || inputs.working-directory }}/target/surefire-reports/TEST-*.xml
+          ${{ inputs.working-directory == '' && github.workspace || inputs.working-directory }}/target/failsafe-reports/TEST-*.xml
+        if-no-files-found: warn
+        retention-days: 7

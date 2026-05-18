@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="com.example.app.mappers.BookMapperTest" time="0.341" tests="4" errors="0" skipped="0" failures="0">
+  <testcase name="canMapBookWithIsbnOnly" classname="com.example.app.mappers.BookMapperTest" time="0.125">
+    <system-out><![CDATA[(truncated for fixture)]]></system-out>
+  </testcase>
+  <testcase name="canMapBookWithAuthors" classname="com.example.app.mappers.BookMapperTest" time="0.07">
+    <system-out><![CDATA[(truncated for fixture)]]></system-out>
+  </testcase>
+  <testcase name="canMapBookWithAuthorsAndGenre" classname="com.example.app.mappers.BookMapperTest" time="0.094">
+    <system-out><![CDATA[(truncated for fixture)]]></system-out>
+  </testcase>
+  <testcase name="canMapBookWithSeries" classname="com.example.app.mappers.BookMapperTest" time="0.046">
+    <system-out><![CDATA[(truncated for fixture)]]></system-out>
+  </testcase>
+</testsuite>

@@ -1,0 +1,160 @@
+name: Maven Parallel Tests (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      java-version:
+        description: 'JDK version for setup-java.'
+        type: string
+        default: '21'
+      java-distribution:
+        description: 'JDK distribution for setup-java.'
+        type: string
+        default: 'temurin'
+      split-total:
+        description: 'Number of parallel test shards.'
+        type: number
+        default: 5
+      runs-on:
+        description: 'Runner label used for every job.'
+        type: string
+        default: 'ubuntu-latest'
+      working-directory:
+        description: 'Project root containing pom.xml. Defaults to the repository root.'
+        type: string
+        default: '.'
+      package-args:
+        description: 'Maven args for the build/package step in the init job.'
+        type: string
+        default: 'package -DskipTests=true'
+      test-args:
+        description: 'Maven args for the per-shard test step in the test job.'
+        type: string
+        default: 'test'
+      test-globs:
+        description: 'Comma- or newline-separated Maven include patterns. Empty = defaults.'
+        type: string
+        default: ''
+      build-artifact-name:
+        description: >-
+          Artifact name used to ship the built target/ between init and test jobs.
+          Set to empty string to skip artifact passing (each shard recompiles).
+        type: string
+        default: 'parallel-target'
+      cache-key-prefix:
+        description: 'Cache key prefix for timings persistence.'
+        type: string
+        default: 'maven-test-timings'
+      fail-on-failure:
+        description: 'When true, the merge job fails if any test failed/errored.'
+        type: boolean
+        default: true
+    outputs:
+      matrix-json:
+        description: 'JSON array of shard indices emitted by setup.'
+        value: ${{ jobs.init.outputs.matrix-json }}
+      total:
+        description: 'Total test count across all shards.'
+        value: ${{ jobs.merge.outputs.total }}
+      failed:
+        description: 'Failed test count.'
+        value: ${{ jobs.merge.outputs.failed }}
+
+jobs:
+  init:
+    name: Init (build + split)
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      matrix-json: ${{ steps.split.outputs.matrix-json }}
+      total-tests: ${{ steps.split.outputs.total-tests }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java ${{ inputs.java-version }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: ${{ inputs.java-distribution }}
+          java-version: ${{ inputs.java-version }}
+          cache: 'maven'
+          cache-dependency-path: ${{ inputs.working-directory }}/pom.xml
+
+      - name: Build project (no tests)
+        if: inputs.package-args != ''
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        run: mvn --batch-mode --no-transfer-progress ${{ inputs.package-args }}
+
+      - name: Upload built target/
+        if: inputs.build-artifact-name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.build-artifact-name }}
+          path: |
+            ${{ inputs.working-directory }}/target
+            !${{ inputs.working-directory }}/target/surefire-reports
+            !${{ inputs.working-directory }}/target/failsafe-reports
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Split tests across shards
+        id: split
+        uses: j-white/maven-parallel-tests/setup@main
+        with:
+          split-total: ${{ inputs.split-total }}
+          test-globs: ${{ inputs.test-globs }}
+          working-directory: ${{ inputs.working-directory }}
+          cache-key-prefix: ${{ inputs.cache-key-prefix }}
+
+  test:
+    name: Test shard ${{ matrix.split-index }}
+    needs: init
+    runs-on: ${{ inputs.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        split-index: ${{ fromJson(needs.init.outputs.matrix-json) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java ${{ inputs.java-version }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: ${{ inputs.java-distribution }}
+          java-version: ${{ inputs.java-version }}
+          cache: 'maven'
+          cache-dependency-path: ${{ inputs.working-directory }}/pom.xml
+
+      - name: Execute shard ${{ matrix.split-index }}
+        uses: j-white/maven-parallel-tests/execute@main
+        with:
+          split-index: ${{ matrix.split-index }}
+          working-directory: ${{ inputs.working-directory }}
+          build-artifact-name: ${{ inputs.build-artifact-name }}
+          maven-args: ${{ inputs.test-args }}
+
+  merge:
+    name: Merge reports
+    needs: test
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      total: ${{ steps.merge.outputs.total }}
+      passed: ${{ steps.merge.outputs.passed }}
+      failed: ${{ steps.merge.outputs.failed }}
+      errors: ${{ steps.merge.outputs.errors }}
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Merge per-shard reports
+        id: merge
+          uses: j-white/maven-parallel-tests/merge@main
+        with:
+          cache-key-prefix: ${{ inputs.cache-key-prefix }}
+          fail-on-failure: ${{ inputs.fail-on-failure }}

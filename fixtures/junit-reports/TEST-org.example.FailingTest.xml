@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="org.example.FailingTest" time="2.103" tests="3" errors="1" skipped="0" failures="1">
+  <testcase name="passes" classname="org.example.FailingTest" time="0.412"/>
+  <testcase name="failsAssertion" classname="org.example.FailingTest" time="1.215">
+    <failure message="expected: &lt;true&gt; but was: &lt;false&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;true&gt; but was: &lt;false&gt;
+	at org.example.FailingTest.failsAssertion(FailingTest.java:42)
+</failure>
+  </testcase>
+  <testcase name="throwsException" classname="org.example.FailingTest" time="0.476">
+    <error message="boom" type="java.lang.RuntimeException">java.lang.RuntimeException: boom
+	at org.example.FailingTest.throwsException(FailingTest.java:58)
+</error>
+  </testcase>
+</testsuite>

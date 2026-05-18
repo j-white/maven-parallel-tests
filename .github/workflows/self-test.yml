@@ -1,0 +1,151 @@
+name: Self-test (end-to-end)
+
+# Runs the full fan-out/fan-in pipeline that this repo ships, against the
+# minimal Maven project in fixtures/sample-maven/. Validates that the action
+# triad (setup -> execute -> merge) actually wires together correctly, that
+# matrix-json is well-formed, that each shard produces TEST-*.xml, and that the
+# merge step aggregates counts as expected.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: self-test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+env:
+  SAMPLE_DIR: fixtures/sample-maven
+  SPLIT_TOTAL: '3'
+  EXPECTED_TOTAL_TESTS: '11'
+
+jobs:
+  e2e-init:
+    name: Init (build sample + split)
+    runs-on: ubuntu-latest
+    outputs:
+      matrix-json: ${{ steps.split.outputs.matrix-json }}
+      total-tests: ${{ steps.split.outputs.total-tests }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: 'maven'
+          cache-dependency-path: ${{ env.SAMPLE_DIR }}/pom.xml
+
+      - name: Compile sample (no tests)
+        working-directory: ${{ env.SAMPLE_DIR }}
+        run: mvn --batch-mode --no-transfer-progress test-compile
+
+      - name: Run setup action
+        id: split
+        uses: ./setup
+        with:
+          split-total: ${{ env.SPLIT_TOTAL }}
+          working-directory: ${{ env.SAMPLE_DIR }}
+          cache-key-prefix: self-test-timings
+
+      - name: Assert matrix-json shape
+        run: |
+          set -euo pipefail
+          MATRIX='${{ steps.split.outputs.matrix-json }}'
+          echo "matrix-json=$MATRIX"
+          EXPECTED='[0,1,2]'
+          if [[ "$MATRIX" != "$EXPECTED" ]]; then
+            echo "matrix-json mismatch: got=$MATRIX expected=$EXPECTED" >&2
+            exit 1
+          fi
+          echo "total-tests=${{ steps.split.outputs.total-tests }}"
+          if [[ "${{ steps.split.outputs.total-tests }}" != "6" ]]; then
+            echo "total-tests should be 6 (one per test class); got ${{ steps.split.outputs.total-tests }}" >&2
+            exit 1
+          fi
+
+  e2e-test:
+    name: Test shard ${{ matrix.split-index }}
+    needs: e2e-init
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        split-index: ${{ fromJson(needs.e2e-init.outputs.matrix-json) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: 'maven'
+          cache-dependency-path: ${{ env.SAMPLE_DIR }}/pom.xml
+
+      - name: Run execute action
+        id: execute
+        uses: ./execute
+        with:
+          split-index: ${{ matrix.split-index }}
+          working-directory: ${{ env.SAMPLE_DIR }}
+          maven-args: test
+          apply-failsafe-shard: 'false'
+
+      - name: Assert per-shard XML produced
+        working-directory: ${{ env.SAMPLE_DIR }}
+        run: |
+          set -euo pipefail
+          COUNT=$(ls target/surefire-reports/TEST-*.xml 2>/dev/null | wc -l | tr -d ' ')
+          echo "Shard ${{ matrix.split-index }} produced ${COUNT} TEST-*.xml file(s)"
+          if [[ "${COUNT}" -lt 1 ]]; then
+            echo "Expected at least one TEST-*.xml from shard ${{ matrix.split-index }}" >&2
+            exit 1
+          fi
+
+  e2e-merge:
+    name: Merge & assert aggregate
+    needs: e2e-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Run merge action
+        id: merge
+        uses: ./merge
+        with:
+          cache-key-prefix: self-test-timings
+          fail-on-failure: 'true'
+
+      - name: Assert aggregated counters
+        run: |
+          set -euo pipefail
+          TOTAL='${{ steps.merge.outputs.total }}'
+          PASSED='${{ steps.merge.outputs.passed }}'
+          FAILED='${{ steps.merge.outputs.failed }}'
+          ERRORS='${{ steps.merge.outputs.errors }}'
+          echo "Aggregated: total=$TOTAL passed=$PASSED failed=$FAILED errors=$ERRORS"
+          if [[ "$TOTAL" != "${{ env.EXPECTED_TOTAL_TESTS }}" ]]; then
+            echo "Expected ${{ env.EXPECTED_TOTAL_TESTS }} total tests across all shards, got $TOTAL" >&2
+            exit 1
+          fi
+          if [[ "$PASSED" != "${{ env.EXPECTED_TOTAL_TESTS }}" ]]; then
+            echo "Expected all ${{ env.EXPECTED_TOTAL_TESTS }} tests to pass, got $PASSED" >&2
+            exit 1
+          fi
+          if [[ "$FAILED" != "0" || "$ERRORS" != "0" ]]; then
+            echo "Sample tests should never fail (failed=$FAILED errors=$ERRORS)" >&2
+            exit 1
+          fi
