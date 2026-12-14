@@ -1,0 +1,15 @@
+# Copy examples/test-setup/action.yml to .github/actions/test-setup/action.yml.
+name: Maven tests with local setup
+on: [push, pull_request]
+
+jobs:
+  test:
+    permissions:
+      contents: read
+      # Grant id-token: write here only if your setup action uses OIDC.
+    uses: j-white/maven-parallel-tests/.github/workflows/maven-parallel-tests.yml@main
+    with:
+      split-total: 4
+      java-version: '21'
+      setup-action: .github/actions/test-setup
+      compare-serial: true

@@ -9,7 +9,7 @@ author: 'parallel-maven-tests'
 
 inputs:
   split-index:
-    description: 'This runner''s zero-based shard index (from strategy.matrix.split-index).'
+    description: 'Zero-based shard index or "serial" to run the same Maven command without shard filters.'
     required: true
   shards-artifact-name:
     description: 'Artifact name produced by the setup action.'
@@ -50,7 +50,7 @@ outputs:
     description: 'Name of the per-shard results artifact uploaded by this action.'
     value: ${{ inputs.results-artifact-prefix }}-${{ inputs.split-index }}
   shard-file:
-    description: 'Path to the shard inclusion file resolved on this runner.'
+    description: 'Path to the shard inclusion file. Empty for the serial baseline.'
     value: ${{ steps.maven.outputs.shard-file }}
 
 runs:
@@ -64,12 +64,13 @@ runs:
         path: ${{ inputs.working-directory == '' && format('{0}/target', github.workspace) || format('{0}/target', inputs.working-directory) }}
 
     - name: Download shard inclusion files
+      if: inputs.split-index != 'serial'
       uses: actions/download-artifact@v4
       with:
         name: ${{ inputs.shards-artifact-name }}
         path: ${{ runner.temp }}/parallel-test-shards
 
-    - name: Run Maven for this shard
+    - name: Run Maven tests
       id: maven
       shell: bash
       working-directory: ${{ inputs.working-directory || github.workspace }}

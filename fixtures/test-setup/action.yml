@@ -1,0 +1,10 @@
+name: Sample Maven setup
+description: Provide settings required by the CI sample's Maven commands.
+runs:
+  using: 'composite'
+  steps:
+    - shell: bash
+      run: |
+        test -x "$JAVA_HOME/bin/java"
+        test -f "$GITHUB_ACTION_PATH/action.yml"
+        printf '<settings/>\n' > "$GITHUB_WORKSPACE/fixtures/sample-maven/ci-settings.xml"

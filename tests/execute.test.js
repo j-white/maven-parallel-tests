@@ -74,3 +74,16 @@ it('stops before Maven on empty includes or mismatched Failsafe setup', () => {
   expect(execute().status).toBe(1);
   expect(existsSync(join(dir, 'args'))).toBe(false);
 });
+
+it('runs the baseline without include files and records its actual Maven time', () => {
+  rmSync(join(dir, 'shard-0.txt'));
+  const result = execute({ SPLIT_INDEX: 'serial', INPUT_MAVEN_ARGS: 'verify -Pci' });
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(join(dir, 'args'), 'utf8').trim().split('\n')).toEqual([
+    '--batch-mode', '--no-transfer-progress', 'verify', '-Pci',
+  ]);
+  const status = JSON.parse(readFileSync(join(env.RESULTS_DIR, 'execution.json')));
+  expect(status).toMatchObject({ index: 'serial', exitCode: 0 });
+  expect(status.startedAtMs).toBeGreaterThan(0);
+  expect(status.elapsedMs).toBeGreaterThan(0);
+});

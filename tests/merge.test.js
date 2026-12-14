@@ -175,7 +175,7 @@ function createRun(groups = [[alpha], [beta]]) {
   for (const bucket of manifest.buckets) {
     mkdirSync(shard(bucket.index), { recursive: true });
     writeFileSync(join(shard(bucket.index), 'execution.json'),
-      JSON.stringify({ index: bucket.index, exitCode: 0, elapsedMs: 900 }));
+      JSON.stringify({ index: bucket.index, exitCode: 0, startedAtMs: 1000 + bucket.index * 100, elapsedMs: 900 }));
     for (const { classname, provider } of bucket.tests) {
       mkdirSync(join(shard(bucket.index), `${provider}-reports`), { recursive: true });
       const source = classname.startsWith('org.example.') ? FIXTURE_REPORTS : validation;
@@ -287,5 +287,45 @@ describe('manifest and execution validation', () => {
     expect(result).toMatchObject({ total: 3, failed: 1, errors: 1, success: false });
     expect(readFileSync(github, 'utf8')).toContain('success=false');
     expect(loadPreviousDurations(output)).toEqual({});
+  });
+});
+
+describe('optional serial baseline', () => {
+  function createBaseline(ctx) {
+    const dir = join(tmp, 'baseline-serial');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'execution.json'), JSON.stringify({ index: 'serial', exitCode: 0, elapsedMs: 2500 }));
+    copyFileSync(ctx.report(0, alpha), join(dir, 'TEST-alpha.xml'));
+    copyFileSync(ctx.report(1, beta), join(dir, 'TEST-beta.xml'));
+    return dir;
+  }
+
+  it('checks parity before saving history and counts only shard results', async () => {
+    const ctx = createRun();
+    const result = await ctx.run({ INPUT_SERIAL_DIR: createBaseline(ctx) });
+    expect(result).toMatchObject({ total: 3, passed: 3, files: 2, speedup: 2.5, success: true });
+    expect(readFileSync(ctx.github, 'utf8')).toContain('speedup=2.5');
+    const summary = readFileSync(ctx.summary, 'utf8');
+    expect(summary).toContain('Serial comparison passed');
+    expect(summary).toContain('2.50×');
+    expect(summary).not.toContain('Estimated test speedup');
+    expect(loadPreviousDurations(ctx.output)).toEqual({ [alpha]: 0.077, [beta]: 0.327 });
+  });
+
+  it.each([
+    ['missing case', (dir) => rmSync(join(dir, 'TEST-beta.xml')), /Extra on shards/],
+    ['extra case', (dir) => copyFileSync(join(dir, 'TEST-beta.xml'), join(dir, 'TEST-copy.xml')), /Missing on shards/],
+    ['interruption', (dir) => rmSync(join(dir, 'execution.json')), /completion record/],
+    ['Maven failure', (dir) => writeFileSync(join(dir, 'execution.json'),
+      JSON.stringify({ index: 'serial', exitCode: 1, elapsedMs: 2500 })), /Serial Maven run failed/],
+    ['invalid XML', (dir) => copyFileSync(join(validation, 'TEST-truncated.xml'), join(dir, 'TEST-bad.xml')), /Unreadable/],
+  ])('rejects %s without changing the timing cache', async (_, change, message) => {
+    const ctx = createRun();
+    const dir = createBaseline(ctx);
+    change(dir);
+    writeFileSync(ctx.output, 'unchanged');
+    await expect(ctx.run({ INPUT_SERIAL_DIR: dir, INPUT_FAIL_ON_FAILURE: 'false' })).rejects.toThrow(message);
+    expect(readFileSync(ctx.output, 'utf8')).toBe('unchanged');
+    expect(readFileSync(ctx.summary, 'utf8')).toContain('Serial comparison failed');
   });
 });

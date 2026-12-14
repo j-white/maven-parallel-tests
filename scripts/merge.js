@@ -5,34 +5,11 @@ import {
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  addCounters, emptyCounters, loadDurationsFromJson, outerClass, parseReport, reportFiles, validTime,
+  addCounters, aggregateReports, emptyCounters, loadDurationsFromJson, outerClass, parseReport, validTime,
 } from './junit.js';
+import { compareCases, measureSpeedup } from './compare.js';
 
-export { parseReport, loadDurationsFromJson as loadPreviousDurations };
-
-export function aggregateReports(reportsDir) {
-  const durations = Object.create(null);
-  const counters = emptyCounters();
-  const suites = [];
-  let files = 0;
-  if (existsSync(reportsDir)) {
-    const decoder = new TextDecoder('utf-8', { fatal: true });
-    for (const path of reportFiles(reportsDir)) {
-      try {
-        const parsed = parseReport(decoder.decode(readFileSync(path)));
-        addCounters(counters, parsed.counters);
-        for (const [name, time] of Object.entries(parsed.durations)) {
-          durations[name] = (durations[name] ?? 0) + time;
-        }
-        for (const suite of parsed.suites) suites.push({ ...suite, path });
-        files++;
-      } catch (error) {
-        throw new Error(`Unreadable JUnit report ${path}: ${error.message}`);
-      }
-    }
-  }
-  return { durations, counters, files, suites };
-}
+export { aggregateReports, parseReport, loadDurationsFromJson as loadPreviousDurations };
 
 export function validateManifest(manifest) {
   const { splitTotal, totalTests, buckets } = manifest;
@@ -56,21 +33,25 @@ export function validateManifest(manifest) {
   return assignments;
 }
 
+function readExecution(dir, index) {
+  const label = index === 'serial' ? 'Serial baseline' : `Shard ${index}`;
+  const marker = join(dir, 'execution.json');
+  if (!existsSync(marker)) throw new Error(`${label} has no Maven completion record`);
+  const { index: actual, exitCode, startedAtMs, elapsedMs } = JSON.parse(readFileSync(marker, 'utf8'));
+  if (actual !== index || !Number.isSafeInteger(exitCode) ||
+      !Number.isSafeInteger(elapsedMs) || elapsedMs < 0) {
+    throw new Error(`Invalid completion record for ${label}`);
+  }
+  return { dir, exitCode, startedAtMs, elapsedMs };
+}
+
 function readArtifacts(reportsDir, buckets) {
   const artifacts = new Map();
   for (const name of readdirSync(reportsDir)) {
     const match = /-(\d+)$/.exec(name);
     const index = match && Number(match[1]);
     if (!buckets[index] || artifacts.has(index)) throw new Error(`Unexpected or duplicate shard artifact: ${name}`);
-    const dir = join(reportsDir, name);
-    const marker = join(dir, 'execution.json');
-    if (!existsSync(marker)) throw new Error(`Shard ${index} has no Maven completion record`);
-    const status = JSON.parse(readFileSync(marker, 'utf8'));
-    if (status.index !== index || !Number.isSafeInteger(status.exitCode) ||
-        !Number.isSafeInteger(status.elapsedMs) || status.elapsedMs < 0) {
-      throw new Error(`Invalid completion record for shard ${index}`);
-    }
-    artifacts.set(index, { dir, exitCode: status.exitCode, elapsedMs: status.elapsedMs });
+    artifacts.set(index, readExecution(join(reportsDir, name), index));
   }
   return artifacts;
 }
@@ -84,6 +65,7 @@ export function validateResults(manifest, reportsDir) {
   const caseSuites = new Map();
   const covered = new Set();
   const shards = [];
+  const cases = [];
   let files = 0;
   for (const bucket of manifest.buckets) {
     const { index } = bucket;
@@ -114,6 +96,7 @@ export function validateResults(manifest, reportsDir) {
           throw new Error(`Duplicate test case ${key} across suites`);
         }
         caseSuites.set(key, suite.name);
+        cases.push(test);
         // Skipped cases are explicit JUnit evidence, including @Disabled classes.
         covered.add(owner);
       }
@@ -125,10 +108,20 @@ export function validateResults(manifest, reportsDir) {
     Object.assign(durations, result.durations);
     shards.push({
       index, estimated: bucket.totalDuration, actual: Object.values(result.durations).reduce((a, b) => a + b, 0),
-      elapsed: artifact.elapsedMs / 1000, exitCode: artifact.exitCode,
+      startedAtMs: artifact.startedAtMs, elapsedMs: artifact.elapsedMs, exitCode: artifact.exitCode,
     });
   }
-  return { counters, durations, shards, files };
+  return { counters, durations, shards, files, cases };
+}
+
+function compareBaseline(dir, result) {
+  const execution = readExecution(dir, 'serial');
+  const serial = aggregateReports(dir);
+  const cases = serial.suites.flatMap((suite) => suite.cases);
+  if (cases.length !== serial.counters.tests) throw new Error('Incomplete serial test cases');
+  compareCases(cases, result.cases);
+  if (execution.exitCode !== 0) throw new Error(`Serial Maven run failed with exit code ${execution.exitCode}`);
+  return measureSpeedup(execution.elapsedMs, result.shards);
 }
 
 // Give each new observation 25% weight and cap one-off spikes (such as JVM
@@ -157,9 +150,20 @@ export function writeDurations(path, durations) {
   return payload;
 }
 
-function summaryMarkdown(summary, shards, tests) {
+function summaryMarkdown(summary, shards, tests, comparison) {
   const total = shards.reduce((sum, shard) => sum + shard.actual, 0);
   const slowest = Math.max(...shards.map((shard) => shard.actual));
+  const seconds = (ms) => (ms / 1000).toFixed(2) + 's';
+  const performance = [];
+  if (comparison) {
+    performance.push(
+      `Serial comparison passed for all **${summary.total}** test cases, including outcomes.`,
+      '',
+      `**Measured Maven speedup: ${comparison.speedup.toFixed(2)}×** · Serial ${seconds(comparison.serialMs)} · Parallel ${seconds(comparison.parallelMs)} (first Maven start to last shard finish).`,
+    );
+  } else if (slowest > 0) {
+    performance.push(`Estimated test speedup **${(total / slowest).toFixed(2)}×** (sum of JUnit times / slowest shard, excluding setup).`);
+  }
   return [
     '### Aggregated test results',
     '',
@@ -169,10 +173,12 @@ function summaryMarkdown(summary, shards, tests) {
     '',
     '| Shard | Estimated JUnit time | Actual JUnit time | Maven elapsed | Exit code |',
     '|---:|---:|---:|---:|---:|',
-    ...shards.map((s) => `| ${s.index} | ${s.estimated.toFixed(2)}s | ${s.actual.toFixed(2)}s | ${s.elapsed.toFixed(2)}s | ${s.exitCode} |`),
+    ...shards.map((s) => `| ${s.index} | ${s.estimated.toFixed(2)}s | ${s.actual.toFixed(2)}s | ${seconds(s.elapsedMs)} | ${s.exitCode} |`),
+    '',
+    ...performance,
     '',
     slowest > 0
-      ? `Estimated test speedup **${(total / slowest).toFixed(2)}×** (sum of JUnit times / slowest shard, excluding setup). Slowest shard **${((slowest * shards.length / total - 1) * 100).toFixed(1)}%** above average.`
+      ? `Slowest shard **${((slowest * shards.length / total - 1) * 100).toFixed(1)}%** above average by JUnit time.`
       : 'JUnit timings unavailable.',
     '',
   ].join('\n');
@@ -182,16 +188,20 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const args = Object.fromEntries(argv.map((arg) => arg.slice(2).split(/=(.*)/s)));
   const reportsDir = args['reports-dir'] || env.INPUT_REPORTS_DIR || './merged-reports';
   const manifestPath = args.manifest || env.INPUT_MANIFEST || './shards/manifest.json';
+  const serialDir = args['serial-dir'] || env.INPUT_SERIAL_DIR;
   const durationsOutput = args['durations-output'] || env.INPUT_DURATIONS_OUTPUT || './test-durations/durations.json';
 
   let manifest;
   let result;
+  let comparison;
   try {
     manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     result = validateResults(manifest, reportsDir);
+    if (serialDir) comparison = compareBaseline(serialDir, result);
   } catch (error) {
     if (env.GITHUB_STEP_SUMMARY) {
-      appendFileSync(env.GITHUB_STEP_SUMMARY, '### Test coverage validation failed\n\nSee the merge log for details. Timings were not saved.\n');
+      const title = result ? 'Serial comparison failed' : 'Test coverage validation failed';
+      appendFileSync(env.GITHUB_STEP_SUMMARY, `### ${title}\n\nSee the merge log for details. Timings were not saved.\n`);
     }
     throw error;
   }
@@ -209,11 +219,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     skipped: counters.skipped,
     success,
   };
+  if (comparison) summary.speedup = Number(comparison.speedup.toFixed(4));
   console.log(JSON.stringify(summary, null, 2));
   if (env.GITHUB_OUTPUT) {
     for (const [key, value] of Object.entries(summary)) appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown(summary, shards, tests));
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown(summary, shards, tests, comparison));
 
   if (!success) {
     if (failedShards.length) throw new Error(`Maven failed on shard(s) ${failedShards.map((s) => s.index).join(', ')}`);

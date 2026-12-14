@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { SaxesParser } from 'saxes';
 
@@ -114,4 +114,28 @@ export function parseReport(xml) {
     addCounters(counters, countCases(entry));
   }
   return { suites, durations, counters };
+}
+
+export function aggregateReports(reportsDir) {
+  const durations = Object.create(null);
+  const counters = emptyCounters();
+  const suites = [];
+  let files = 0;
+  if (existsSync(reportsDir)) {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    for (const path of reportFiles(reportsDir)) {
+      try {
+        const parsed = parseReport(decoder.decode(readFileSync(path)));
+        addCounters(counters, parsed.counters);
+        for (const [name, time] of Object.entries(parsed.durations)) {
+          durations[name] = (durations[name] ?? 0) + time;
+        }
+        for (const suite of parsed.suites) suites.push({ ...suite, path });
+        files++;
+      } catch (error) {
+        throw new Error(`Unreadable JUnit report ${path}: ${error.message}`);
+      }
+    }
+  }
+  return { durations, counters, files, suites };
 }

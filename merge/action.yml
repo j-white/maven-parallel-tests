@@ -8,6 +8,9 @@ inputs:
   results-artifact-pattern:
     description: 'Glob matching per-shard results artifacts.'
     default: 'test-results-*'
+  serial-artifact-name:
+    description: 'Optional unfiltered baseline artifact, separate from the shard pattern. Require parity before caching.'
+    default: ''
   cache-key-prefix:
     description: 'Timing cache prefix shared with setup.'
     default: 'maven-test-timings'
@@ -40,6 +43,9 @@ outputs:
   skipped:
     description: 'Skipped test count.'
     value: ${{ steps.merge.outputs.skipped }}
+  speedup:
+    description: 'Measured Maven speedup ratio when a serial baseline was supplied.'
+    value: ${{ steps.merge.outputs.speedup }}
 
 runs:
   using: 'composite'
@@ -58,12 +64,20 @@ runs:
         path: ${{ runner.temp }}/merged-test-results
         merge-multiple: false
 
+    - name: Download serial baseline
+      if: inputs.serial-artifact-name != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.serial-artifact-name }}
+        path: ${{ runner.temp }}/serial-test-results
+
     - name: Validate coverage and aggregate JUnit results
       id: merge
       shell: bash
       env:
         INPUT_MANIFEST: ${{ runner.temp }}/parallel-test-shards/manifest.json
         INPUT_REPORTS_DIR: ${{ runner.temp }}/merged-test-results
+        INPUT_SERIAL_DIR: ${{ inputs.serial-artifact-name != '' && format('{0}/serial-test-results', runner.temp) || '' }}
         INPUT_DURATIONS_OUTPUT: ${{ inputs.durations-dir }}/durations.json
         INPUT_FAIL_ON_FAILURE: ${{ inputs.fail-on-failure }}
       run: node "${GITHUB_ACTION_PATH}/../scripts/merge.js"

@@ -134,8 +134,11 @@ jobs:
           publish-check: 'false'
 
       - name: Assert aggregated counters
+        env:
+          SPEEDUP: ${{ steps.merge.outputs.speedup }}
         run: |
           set -euo pipefail
+          test -z "$SPEEDUP"
           TOTAL='${{ steps.merge.outputs.total }}'
           PASSED='${{ steps.merge.outputs.passed }}'
           FAILED='${{ steps.merge.outputs.failed }}'

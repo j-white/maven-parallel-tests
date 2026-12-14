@@ -1,0 +1,35 @@
+# Copy to .github/actions/test-setup/action.yml in the calling repository.
+# This example assumes a fresh, disposable Docker runner for each job.
+name: Test setup
+description: Start a local test database and wait until it accepts connections.
+runs:
+  using: 'composite'
+  steps:
+    - name: Start PostgreSQL
+      shell: bash
+      run: |
+        set -euo pipefail
+        db=$(docker run --detach --rm --publish 127.0.0.1::5432 \
+          --env POSTGRES_PASSWORD=postgres --env POSTGRES_DB=test \
+          --health-cmd='pg_isready -h 127.0.0.1 -U postgres -d test' \
+          --health-interval=2s --health-timeout=3s --health-retries=20 \
+          postgres:16)
+        for ((i=0; i<60; i++)); do
+          case "$(docker inspect --format '{{.State.Health.Status}}' "$db")" in
+            healthy)
+              port=$(docker port "$db" 5432/tcp)
+              {
+                echo 'PGHOST=127.0.0.1'
+                echo "PGPORT=${port##*:}"
+                echo 'PGDATABASE=test'
+                echo 'PGUSER=postgres'
+                echo 'PGPASSWORD=postgres'
+              } >> "$GITHUB_ENV"
+              exit 0 ;;
+            unhealthy) break ;;
+          esac
+          sleep 1
+        done
+        echo 'PostgreSQL did not become healthy' >&2
+        docker stop "$db"
+        exit 1

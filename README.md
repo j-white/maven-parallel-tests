@@ -24,9 +24,13 @@ The workflow uses Java 21 and `mvn test`. No npm setup is needed. For production
 | `java-version: '17'` | Choose a different JDK. |
 | `working-directory: backend` | Run from a subdirectory containing `pom.xml`. |
 | `test-args: verify` | Include integration tests when Failsafe is configured. |
-| `enabled: false` | Run Maven once without sharding. |
+| `setup-action: .github/actions/test-setup` | Run your repo’s composite action after Java setup on each Maven runner. |
+| `compare-serial: true` | Run one extra unfiltered job alongside the shards. Fail if test names, counts or outcomes differ. |
+| `enabled: false` | Run Maven once with your setup action, without sharding or comparison. |
 
-Merge checks every assigned class against its shard’s XML reports. Missing results, duplicate suites, unreadable XML and failures stop the job. JUnit skips count as reported. Only complete, passing runs update timings.
+Use [a local setup action](examples/with-setup.yml) for credentials or [starting services](examples/test-setup/action.yml). Its path is relative to your repository root. For [OIDC](https://docs.github.com/en/actions/reference/security/oidc#workflow-permissions-for-the-requesting-the-oidc-token), grant `id-token: write` in the calling job.
+
+Merge checks every assigned class against its shard’s XML reports. Only complete, passing runs update timings. When comparing, the job summary and `speedup` output report serial Maven time divided by the time from the first shard’s Maven start to the last finish.
 
 For custom jobs or service containers, see the [three-action example](examples/caller-workflow.yml).
 
@@ -38,8 +42,8 @@ Use the same `working-directory` and `maven-args` for setup and execute. Discove
 | Action | Inputs | Outputs |
 | --- | --- | --- |
 | [setup](setup/action.yml) | `split-total` (default 5), `test-source-dirs`, `test-globs` (Surefire), `failsafe-globs` | `matrix-json`, `total-tests` (classes), `new-tests`, `shards-artifact-name` |
-| [execute](execute/action.yml) | `split-index` (required), `maven-extra-args`, `build-artifact-name`, `apply-failsafe-shard`, `results-artifact-prefix` | `shard-file`, `results-artifact-name` |
-| [merge](merge/action.yml) | `results-artifact-pattern`, `fail-on-failure`, `publish-check` (off by default, requires `checks: write`), `report-name` | `total`, `passed`, `failed`, `errors`, `skipped` |
+| [execute](execute/action.yml) | `split-index` (index or `serial`), `maven-extra-args`, `build-artifact-name`, `apply-failsafe-shard`, `results-artifact-prefix` | `shard-file`, `results-artifact-name` |
+| [merge](merge/action.yml) | `results-artifact-pattern`, `serial-artifact-name` (outside the shard pattern), `fail-on-failure`, `publish-check` (off by default, requires `checks: write`), `report-name` | `total`, `passed`, `failed`, `errors`, `skipped`, `speedup` |
 
 Match `shards-artifact-name` across all three actions. Setup and merge share `cache-key-prefix` and `durations-dir`. Setup can also override `default-branch`.
 

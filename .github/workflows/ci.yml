@@ -68,7 +68,7 @@ jobs:
       - name: Lint workflows and example
         uses: docker://rhysd/actionlint:1.7.12
         with:
-          args: .github/workflows/ci.yml .github/workflows/self-test.yml .github/workflows/maven-parallel-tests.yml examples/caller-workflow.yml
+          args: .github/workflows/ci.yml .github/workflows/self-test.yml .github/workflows/maven-parallel-tests.yml examples/caller-workflow.yml examples/with-setup.yml
 
       - name: Check runtime without npm ci
         run: |
@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in setup/action.yml execute/action.yml merge/action.yml; do
+          for f in setup/action.yml execute/action.yml merge/action.yml fixtures/test-setup/action.yml examples/test-setup/action.yml; do
             echo "Checking $f"
             node -e "
               const yaml = require('node:fs').readFileSync('$f', 'utf8');
@@ -96,37 +96,30 @@ jobs:
     with:
       working-directory: fixtures/sample-maven
       split-total: 4
-      test-args: verify
+      setup-action: fixtures/test-setup
+      package-args: test-compile -s ci-settings.xml
+      test-args: verify -s ci-settings.xml
+      compare-serial: true
       cache-key-prefix: sample-verify
 
   parity:
-    name: Compare with serial Maven
+    name: Check comparison outputs
     needs: sample-verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
-        with:
-          settings-path: ${{ runner.temp }}/maven-settings
-          overwrite-settings: false
-          distribution: temurin
-          java-version: '21'
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: test-results-*
-          path: ${{ runner.temp }}/sharded
-          merge-multiple: false
-      - name: Compare case identities, outcomes and counters
+      - name: Check counters and measured speedup
         env:
           TOTAL: ${{ needs.sample-verify.outputs.total }}
           PASSED: ${{ needs.sample-verify.outputs.passed }}
           SKIPPED: ${{ needs.sample-verify.outputs.skipped }}
+          SPEEDUP: ${{ needs.sample-verify.outputs.speedup }}
+          MATRIX: ${{ needs.sample-verify.outputs.matrix-json }}
         run: |
-          mvn -B -ntp -f fixtures/sample-maven/pom.xml clean verify
-          node scripts/compare.js fixtures/sample-maven/target "$RUNNER_TEMP/sharded"
           test "$TOTAL" = 15
           test "$PASSED" = 14
           test "$SKIPPED" = 1
+          test "$MATRIX" = '[0,1,2,3]'
+          node -e "if (!(Number(process.env.SPEEDUP) > 0)) process.exit(1)"
 
   release:
     name: Release version tag
