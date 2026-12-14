@@ -75,7 +75,7 @@ runs:
       run: node "${GITHUB_ACTION_PATH}/../scripts/split.js"
 
     - name: Upload shard inclusion files and manifest
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.shards-artifact-name }}
         path: ${{ runner.temp }}/parallel-test-shards/
