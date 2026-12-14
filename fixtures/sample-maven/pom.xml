@@ -22,7 +22,7 @@
     <maven.compiler.target>17</maven.compiler.target>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <junit.version>5.10.3</junit.version>
-    <surefire.version>3.5.4</surefire.version>
+    <surefire.version>3.7.0</surefire.version>
   </properties>
 
   <dependencies>
