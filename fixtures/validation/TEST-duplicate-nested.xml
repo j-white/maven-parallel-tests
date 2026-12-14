@@ -1,0 +1,3 @@
+<testsuite name="org.acme.ExampleIT$Inputs" tests="1">
+    <testcase classname="org.acme.ExampleIT$Inputs" name="positive(int)[1]"/>
+</testsuite>

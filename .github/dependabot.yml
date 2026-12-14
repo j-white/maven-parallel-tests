@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/setup", "/execute", "/merge"]
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      vitest:
+        patterns: ["vitest", "@vitest/*", "vite"]
+  - package-ecosystem: maven
+    directory: "/fixtures/sample-maven"
+    schedule:
+      interval: weekly

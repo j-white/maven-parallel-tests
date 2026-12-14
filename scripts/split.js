@@ -4,7 +4,7 @@
  *
  * Discovers test classes under configured source directories, reconciles them
  * against historical JUnit XML timings restored from the GitHub Actions cache,
- * and partitions them across N shards using First-Fit Decreasing bin-packing.
+ * and partitions them across N shards using longest processing time first (LPT).
  *
  * Each shard is written as a text file containing one path-pattern per line,
  * suitable for `-Dsurefire.includesFile` / `-Dfailsafe.includesFile`.
@@ -24,21 +24,27 @@
  *   - matrix-json=[0,1,...,N-1] appended to $GITHUB_OUTPUT (if set)
  */
 
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, statSync, existsSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync } from 'node:fs';
 import { join, relative, sep, posix } from 'node:path';
-import { XMLParser } from 'fast-xml-parser';
+import { pathToFileURL } from 'node:url';
+import { loadDurationsFromJson, parseReport, reportFiles, validTime, walk } from './junit.js';
+
+export { loadDurationsFromJson };
 
 const DEFAULT_TEST_GLOBS = [
   '**/Test*.java',
   '**/*Test.java',
   '**/*Tests.java',
   '**/*TestCase.java',
+];
+
+const FAILSAFE_GLOBS = [
   '**/IT*.java',
   '**/*IT.java',
   '**/*ITCase.java',
 ];
 
-const DEFAULT_TEST_SOURCE_DIRS = ['src/test/java', 'src/integrationTest/java'];
+const DEFAULT_TEST_SOURCE_DIRS = ['src/test/java'];
 
 const DEFAULT_FALLBACK_DURATION = 1.0;
 
@@ -80,28 +86,17 @@ export function globToRegex(pattern) {
 // Test discovery
 // ---------------------------------------------------------------------------
 
-function walk(rootDir) {
-  const out = [];
-  if (!existsSync(rootDir)) return out;
-  const stack = [rootDir];
-  while (stack.length) {
-    const dir = stack.pop();
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isFile()) {
-        out.push(full);
-      }
-    }
+// Do not skip concrete classes just because they contain an abstract helper,
+// or declarations in comments, strings or Java text blocks.
+export function isAbstractTest(source, simpleName) {
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ' ');
+  const declarations = code.matchAll(/\b(class|interface)\s+([\w$]+)/g);
+  for (const match of declarations) {
+    if (match[2] !== simpleName) continue;
+    const modifiers = code.slice(0, match.index).split(/[;{}]/).at(-1);
+    return match[1] === 'interface' || /\babstract\b/.test(modifiers);
   }
-  return out;
+  return false;
 }
 
 /**
@@ -123,6 +118,7 @@ export function discoverTests(workingDirectory, testSourceDirs, globPatterns) {
       if (!regexes.some((r) => r.test(relFromSource))) continue;
       // strip .java; replace / with . to form FQCN
       const classname = relFromSource.replace(/\.java$/, '').split(posix.sep).join('.');
+      if (fullPath.endsWith('.java') && isAbstractTest(readFileSync(fullPath, 'utf8'), classname.split('.').at(-1))) continue;
       if (!seen.has(classname)) {
         seen.set(classname, { classname, relativePath: relFromSource });
       }
@@ -135,82 +131,21 @@ export function discoverTests(workingDirectory, testSourceDirs, globPatterns) {
 // Duration source: JSON cache + raw XML reports
 // ---------------------------------------------------------------------------
 
-export function loadDurationsFromJson(path) {
-  if (!path || !existsSync(path)) return {};
-  try {
-    const text = readFileSync(path, 'utf8');
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === 'object' && parsed.durations && typeof parsed.durations === 'object') {
-      return parsed.durations;
-    }
-    // Tolerate a flat { classname: seconds } shape too.
-    if (parsed && typeof parsed === 'object') {
-      return Object.fromEntries(Object.entries(parsed).filter(([, v]) => Number.isFinite(Number(v))));
-    }
-    return {};
-  } catch {
-    return {};
-  }
-}
-
-const xmlParser = new XMLParser({
-  ignoreAttributes: false,
-  attributeNamePrefix: '',
-  parseAttributeValue: true,
-  allowBooleanAttributes: true,
-  trimValues: true,
-});
-
 export function parseDurationsFromXml(xmlText) {
-  let doc;
   try {
-    doc = xmlParser.parse(xmlText);
+    return parseReport(xmlText).durations;
   } catch {
+    // Optional historical data is allowed to be stale or incomplete.
     return {};
   }
-  const suites = collectSuites(doc);
-  const out = {};
-  for (const suite of suites) {
-    if (!suite || typeof suite.name !== 'string') continue;
-    const t = Number(suite.time);
-    if (!Number.isFinite(t)) continue;
-    out[suite.name] = (out[suite.name] || 0) + t;
-  }
-  return out;
-}
-
-function collectSuites(doc) {
-  const root = doc && (doc.testsuite ?? doc.testsuites);
-  if (!root) return [];
-  if (Array.isArray(root)) return root.flatMap(collectFromNode);
-  return collectFromNode(root);
-}
-
-function collectFromNode(node) {
-  if (!node) return [];
-  // Nested <testsuites><testsuite>...</testsuite></testsuites>
-  if (node.testsuite) {
-    return Array.isArray(node.testsuite) ? node.testsuite : [node.testsuite];
-  }
-  return [node];
 }
 
 export function loadDurationsFromReportsDir(reportsDir) {
-  const out = {};
+  const out = Object.create(null);
   if (!reportsDir || !existsSync(reportsDir)) return out;
-  for (const fullPath of walk(reportsDir)) {
-    const name = fullPath.split(sep).pop();
-    if (!name.startsWith('TEST-') || !name.endsWith('.xml')) continue;
-    let text;
-    try {
-      text = readFileSync(fullPath, 'utf8');
-    } catch {
-      continue;
-    }
-    const fileDurations = parseDurationsFromXml(text);
-    for (const [k, v] of Object.entries(fileDurations)) {
-      out[k] = (out[k] || 0) + v;
-    }
+  for (const path of reportFiles(reportsDir)) {
+    const data = parseDurationsFromXml(readFileSync(path, 'utf8'));
+    for (const [name, time] of Object.entries(data)) out[name] = (out[name] ?? 0) + time;
   }
   return out;
 }
@@ -232,7 +167,7 @@ export function reconcile(discovered, historical) {
   const established = [];
   for (const test of discovered) {
     const d = historical[test.classname];
-    if (Number.isFinite(d) && d > 0) {
+    if (validTime(d)) {
       established.push({ ...test, duration: d, isNew: false });
     }
   }
@@ -244,7 +179,7 @@ export function reconcile(discovered, historical) {
   const out = [];
   for (const test of discovered) {
     const d = historical[test.classname];
-    if (Number.isFinite(d) && d > 0) {
+    if (validTime(d)) {
       out.push({ ...test, duration: d, isNew: false });
     } else {
       out.push({ ...test, duration: meanDuration, isNew: true });
@@ -254,7 +189,7 @@ export function reconcile(discovered, historical) {
 }
 
 // ---------------------------------------------------------------------------
-// Bin packing (Longest Processing Time / First-Fit Decreasing)
+// Bin packing (Longest Processing Time first)
 // ---------------------------------------------------------------------------
 
 /**
@@ -265,8 +200,8 @@ export function reconcile(discovered, historical) {
  * @returns {{index: number, totalDuration: number, tests: any[]}[]}
  */
 export function binPack(tests, splitTotal) {
-  if (splitTotal < 1) throw new Error(`splitTotal must be >= 1, got ${splitTotal}`);
-  const buckets = Array.from({ length: splitTotal }, (_, index) => ({
+  if (!Number.isSafeInteger(splitTotal) || splitTotal < 1) throw new Error(`splitTotal must be >= 1, got ${splitTotal}`);
+  const buckets = Array.from({ length: Math.min(splitTotal, tests.length) }, (_, index) => ({
     index,
     totalDuration: 0,
     tests: [],
@@ -290,17 +225,19 @@ export function binPack(tests, splitTotal) {
 // Shard file output
 // ---------------------------------------------------------------------------
 
-export function writeShards(buckets, outputDir) {
+export function writeShards(buckets, outputDir, includeFailsafe = false) {
   mkdirSync(outputDir, { recursive: true });
   const shardFiles = [];
   for (const bucket of buckets) {
-    const path = join(outputDir, `shard-${bucket.index}.txt`);
-    const body = bucket.tests
-      .map((t) => t.relativePath)
-      .sort()
-      .join('\n');
-    writeFileSync(path, body + (body ? '\n' : ''));
-    shardFiles.push(path);
+    const writeIncludes = (prefix, tests) => {
+      const path = join(outputDir, `${prefix}-${bucket.index}.txt`);
+      // An empty includes file can trigger Maven's default discovery.
+      const patterns = tests.map((t) => t.relativePath).sort();
+      writeFileSync(path, (patterns.join('\n') || '%regex[(?!).*]') + '\n');
+      shardFiles.push(path);
+    };
+    writeIncludes('shard', bucket.tests.filter((t) => !t.failsafe));
+    if (includeFailsafe) writeIncludes('failsafe', bucket.tests.filter((t) => t.failsafe));
   }
   const manifest = {
     splitTotal: buckets.length,
@@ -313,6 +250,7 @@ export function writeShards(buckets, outputDir) {
         classname: t.classname,
         duration: round(t.duration),
         isNew: t.isNew,
+        provider: t.failsafe ? 'failsafe' : 'surefire',
       })),
     })),
   };
@@ -352,10 +290,10 @@ function csv(value, fallback) {
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const args = parseArgs(argv);
-  const workingDirectory = args['working-directory'] || env.GITHUB_WORKSPACE || process.cwd();
-  const splitTotal = Number(args['split-total'] || env.INPUT_SPLIT_TOTAL || 5);
-  if (!Number.isInteger(splitTotal) || splitTotal < 1) {
-    throw new Error(`Invalid --split-total: ${args['split-total']}`);
+  const workingDirectory = args['working-directory'] || env.INPUT_WORKING_DIRECTORY || env.GITHUB_WORKSPACE || process.cwd();
+  const requested = Number(args['split-total'] || env.INPUT_SPLIT_TOTAL || 5);
+  if (!Number.isSafeInteger(requested) || requested < 1) {
+    throw new Error(`Invalid --split-total: ${requested}`);
   }
   const testGlobs = csv(args['test-globs'] || env.INPUT_TEST_GLOBS, DEFAULT_TEST_GLOBS);
   const testSourceDirs = csv(
@@ -366,7 +304,20 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const reportsDir = args['reports-dir'] || env.INPUT_REPORTS_DIR || '';
   const durationsJson = args['durations-json'] || env.INPUT_DURATIONS_JSON || '';
 
+  const mavenArgs = args['maven-args'] || env.INPUT_MAVEN_ARGS || 'test';
+  const includeFailsafe = mavenArgs.split(/\s+/).some((goal) =>
+    ['integration-test', 'post-integration-test', 'verify', 'install', 'deploy', 'failsafe:integration-test'].includes(goal));
   const discovered = discoverTests(workingDirectory, testSourceDirs, testGlobs);
+  if (includeFailsafe) {
+    const globs = csv(args['failsafe-globs'] || env.INPUT_FAILSAFE_GLOBS, FAILSAFE_GLOBS);
+    const unit = new Set(discovered.map((test) => test.classname));
+    for (const test of discoverTests(workingDirectory, testSourceDirs, globs)) {
+      if (unit.has(test.classname)) throw new Error(`Class matches both plugins: ${test.classname}`);
+      discovered.push({ ...test, failsafe: true });
+    }
+  }
+  if (!discovered.length) throw new Error('No test classes found. Check working-directory, test-source-dirs and test-globs.');
+  const splitTotal = Math.min(requested, discovered.length);
 
   const historical = {
     ...loadDurationsFromReportsDir(reportsDir),
@@ -375,13 +326,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
   const reconciled = reconcile(discovered, historical);
   const buckets = binPack(reconciled, splitTotal);
-  const { manifest } = writeShards(buckets, outputDir);
+  const { manifest } = writeShards(buckets, outputDir, includeFailsafe);
 
   const matrixJson = JSON.stringify(buckets.map((b) => b.index));
   const summary = {
     splitTotal,
     discovered: discovered.length,
-    historicalEntries: Object.keys(historical).length,
+    historicalEntries: reconciled.filter((test) => !test.isNew).length,
     newTests: reconciled.filter((t) => t.isNew).length,
     matrixJson,
     bucketTotals: buckets.map((b) => round(b.totalDuration)),
@@ -405,7 +356,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       `### Parallel test split (${splitTotal} shards)`,
       '',
       `- Discovered: **${discovered.length}** test classes`,
-      `- Historical entries used: **${Object.keys(historical).length}**`,
+      `- Historical entries used: **${summary.historicalEntries}**`,
       `- New tests (assigned mean duration): **${summary.newTests}**`,
       '',
       '| Shard | Tests | Estimated duration |',
@@ -420,7 +371,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 }
 
 // ESM main-module guard
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
     console.error(err.stack || err.message || String(err));
     process.exit(1);

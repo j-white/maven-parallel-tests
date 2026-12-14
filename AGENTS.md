@@ -7,8 +7,8 @@ gotchas a code-modifying agent needs to stay correct.
 ## What this repo is
 
 A trio of GitHub **composite actions** (`setup/`, `execute/`, `merge/`) that
-fan out a Maven test suite across N runners by First-Fit Decreasing
-bin-packing over historical JUnit timings. The actions are pure shell +
+fan out a Maven test suite across N runners by Longest Processing Time first
+(LPT) scheduling over historical JUnit timings. The actions are pure shell +
 Node 20 — there is **no build step**, no TypeScript, no bundler. The
 `scripts/*.js` files you read are the scripts that run on the runner.
 
@@ -19,7 +19,7 @@ Node 20 — there is **no build step**, no TypeScript, no bundler. The
 | `setup/action.yml`            | Composite action — restores timings cache, runs `scripts/split.js`, uploads shards.    |
 | `execute/action.yml`          | Composite action — downloads shards, invokes Maven with `-D*.includesFile`.            |
 | `merge/action.yml`            | Composite action — downloads results, runs `scripts/merge.js`, saves timings cache.    |
-| `scripts/split.js`            | Test discovery + FFD bin-packing. Exports its internals for unit testing.              |
+| `scripts/split.js`            | Test discovery + LPT bin-packing. Exports its internals for unit testing.              |
 | `scripts/merge.js`            | JUnit aggregation + `durations.json` writer. Same export-for-testing pattern.          |
 | `scripts/capture-fixtures.js` | One-off helper to refresh `fixtures/junit-reports/` from a real Maven checkout.        |
 | `tests/`                      | Vitest unit + integration tests against `scripts/*.js`.                                |
@@ -27,7 +27,7 @@ Node 20 — there is **no build step**, no TypeScript, no bundler. The
 | `fixtures/sample-maven/`      | Minimal Maven project the self-test workflow runs end-to-end against.                  |
 | `.github/workflows/ci.yml`    | Unit-test CI (Node 20 & 22 matrix) + `action.yml` schema sanity check.                 |
 | `.github/workflows/self-test.yml` | Full `setup -> execute (matrix) -> merge` pipeline against `fixtures/sample-maven/`. |
-| `examples/caller-workflow.yml`    | Reference integration showing service containers + deploy gate.                    |
+| `examples/caller-workflow.yml`    | Example integration with PostgreSQL and a deploy gate.                    |
 
 ## Testing
 
@@ -58,7 +58,7 @@ npm run test:watch      # vitest in watch mode for iterative dev
    XML strings inline in tests when a fixture would do; add a new
    fixture if you need a new edge case. Regenerate the realistic
    fixtures with `npm run capture-fixtures -- <path/to/surefire-reports>`
-   when bumping `fast-xml-parser` or chasing a parser regression.
+   when bumping `saxes` or chasing a parser regression.
 3. **End-to-end self-test** —
    [`.github/workflows/self-test.yml`](.github/workflows/self-test.yml)
    wires all three composite actions against `fixtures/sample-maven/`
@@ -74,7 +74,8 @@ npm run test:watch      # vitest in watch mode for iterative dev
 
 For workflow-level changes you can't exercise from vitest, use
 [`act`](https://github.com/nektos/act) against the self-test workflow
-rather than pushing dummy commits.
+in a disposable container. A host-mode dry run may execute setup steps and
+change local Maven settings.
 
 ### Tests that must keep passing on the CI matrix
 
@@ -91,11 +92,11 @@ language feature, verify it works on 20.
 - **2-space indent, LF, final newline, no trailing whitespace.** Enforced
   by `.editorconfig`. Java/XML in fixtures uses 4-space indent.
 - **No new runtime dependencies without a very good reason.** The only
-  prod dep is `fast-xml-parser` (and its single transitive `strnum`).
+  prod dep is `saxes` (and its single transitive `xmlchars`).
   Both are vendored — see the next bullet.
 - **`node_modules/` is partially committed on purpose.** `.gitignore`
-  uses `node_modules/*` with `!node_modules/fast-xml-parser` and
-  `!node_modules/strnum` allowlist entries so the composite actions
+  uses `/node_modules/*` with `!/node_modules/saxes` and
+  `!/node_modules/xmlchars` allowlist entries so the composite actions
   ship with their runtime deps and don't need `npm install` on every
   job. If you add a dep, you must (a) justify it, (b) extend the
   allowlist, and (c) `git add node_modules/<new-dep>` explicitly.
@@ -106,7 +107,7 @@ language feature, verify it works on 20.
 - **Composite actions only.** Every `action.yml` must declare
   `using: 'composite'`. The `validate-actions` CI job enforces this.
 - **No code comments that just narrate.** Comments should explain
-  non-obvious intent (e.g. "FFD pre-sort is stable to keep shards
+  non-obvious intent (e.g. "LPT pre-sort is stable to keep shards
   deterministic across reruns"), not what the next line does.
 
 ## When you change action inputs/outputs

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   globToRegex,
   discoverTests,
+  isAbstractTest,
   reconcile,
   binPack,
   loadDurationsFromJson,
@@ -199,7 +200,7 @@ describe('binPack', () => {
     expect(new Set(flat).size).toBe(23);
   });
 
-  it('keeps the makespan close to optimal via FFD/LPT', () => {
+  it('keeps the makespan close to optimal via LPT', () => {
     const tests = [
       { classname: 'A', relativePath: 'A.java', duration: 10 },
       { classname: 'B', relativePath: 'B.java', duration: 5 },
@@ -220,13 +221,13 @@ describe('binPack', () => {
     expect(buckets[0].tests).toHaveLength(1);
   });
 
-  it('handles more shards than tests (some buckets empty)', () => {
+  it('caps the shard count to avoid empty includes files', () => {
     const tests = [
       { classname: 'A', relativePath: 'A.java', duration: 1 },
       { classname: 'B', relativePath: 'B.java', duration: 2 },
     ];
     const buckets = binPack(tests, 5);
-    expect(buckets).toHaveLength(5);
+    expect(buckets).toHaveLength(2);
     expect(buckets.flatMap((b) => b.tests).length).toBe(2);
   });
 
@@ -290,5 +291,57 @@ describe('main (CLI integration)', () => {
   it('rejects invalid split-total', async () => {
     await expect(main([`--working-directory=${tmp}`, '--split-total=0'], {})).rejects.toThrow();
     await expect(main([`--working-directory=${tmp}`, '--split-total=abc'], {})).rejects.toThrow();
+  });
+});
+
+describe('Maven discovery and timing history', () => {
+  it('ignores abstract bases and interfaces, without matching comments, strings or nested helpers', () => {
+    expect(isAbstractTest('public abstract class BaseTest<T> {}', 'BaseTest')).toBe(true);
+    expect(isAbstractTest('interface BaseTest {}', 'BaseTest')).toBe(true);
+    expect(isAbstractTest('/* abstract class RealTest */ class RealTest { abstract class Helper {} }', 'RealTest')).toBe(false);
+    expect(isAbstractTest('class RealTest { String s = "abstract class RealTest"; }', 'RealTest')).toBe(false);
+  });
+
+  it('discovers only Surefire for test and uses independent include files for verify', async () => {
+    const config = {
+      INPUT_WORKING_DIRECTORY: join(REPO_ROOT, 'fixtures/sample-maven'), GITHUB_WORKSPACE: tmp,
+      INPUT_OUTPUT_DIR: join(tmp, 'shards'), INPUT_SPLIT_TOTAL: '9',
+    };
+    expect(await main([], config)).toMatchObject({ discovered: 6, splitTotal: 6 });
+    const result = await main(['--maven-args=verify -Pci'], config);
+    expect(result).toMatchObject({ discovered: 7, splitTotal: 7 });
+    const manifest = JSON.parse(readFileSync(join(config.INPUT_OUTPUT_DIR, 'manifest.json')));
+    for (const { index, tests } of manifest.buckets) {
+      const itClass = tests[0].classname.endsWith('IT');
+      const file = (name) => readFileSync(join(config.INPUT_OUTPUT_DIR, `${name}-${index}.txt`), 'utf8');
+      expect(file(itClass ? 'shard' : 'failsafe')).toContain('%regex[(?!).*]');
+      expect(file(itClass ? 'failsafe' : 'shard')).toContain(tests[0].classname.replaceAll('.', '/') + '.java');
+    }
+  });
+
+  it('fails on zero discovery or overlapping provider patterns', async () => {
+    await expect(main([`--working-directory=${tmp}`], {})).rejects.toThrow(/No test classes/);
+    writeJavaFile(tmp, 'src/test/java/ITExampleTest.java');
+    await expect(main([`--working-directory=${tmp}`, '--maven-args=verify'], {})).rejects.toThrow(/both plugins/);
+  });
+
+  it('handles a cold start, then renames, deletions, additions and a new shard count', async () => {
+    const history = join(tmp, 'durations.json');
+    const args = [`--working-directory=${tmp}`, `--durations-json=${history}`];
+    writeJavaFile(tmp, 'src/test/java/OldTest.java');
+    writeJavaFile(tmp, 'src/test/java/DeleteTest.java');
+    writeJavaFile(tmp, 'src/test/java/KeepTest.java');
+    writeFileSync(history, 'broken');
+    expect(await main([...args, '--split-total=2'], {})).toMatchObject({ newTests: 3, splitTotal: 2 });
+    writeFileSync(history, JSON.stringify({ durations: {
+      KeepTest: 3, OldTest: 7, DeleteTest: 21, AddedTest: 1e100, RenamedTest: 'bad',
+    } }));
+    rmSync(join(tmp, 'src/test/java/OldTest.java'));
+    rmSync(join(tmp, 'src/test/java/DeleteTest.java'));
+    writeJavaFile(tmp, 'src/test/java/AddedTest.java');
+    writeJavaFile(tmp, 'src/test/java/RenamedTest.java');
+    expect(await main([...args, '--split-total=3'], {})).toMatchObject({
+      newTests: 2, historicalEntries: 1, bucketTotals: [3, 3, 3],
+    });
   });
 });

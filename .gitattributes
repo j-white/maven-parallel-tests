@@ -1,0 +1,2 @@
+# Preserve third-party files byte-for-byte across npm ci.
+/node_modules/** -whitespace linguist-vendored

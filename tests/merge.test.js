@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   parseReport,
+  validateResults,
+  validateManifest,
   aggregateReports,
   mergeDurations,
   loadPreviousDurations,
@@ -44,10 +46,8 @@ describe('parseReport', () => {
     expect(r.counters.skipped).toBe(1);
   });
 
-  it('returns empty result on malformed XML', () => {
-    const r = parseReport('<<<');
-    expect(r.durations).toEqual({});
-    expect(r.counters).toEqual({ tests: 0, failures: 0, errors: 0, skipped: 0 });
+  it('rejects malformed XML', () => {
+    expect(() => parseReport('<<<')).toThrow();
   });
 
   it('parses the failing-test fixture with correct counters', () => {
@@ -98,14 +98,17 @@ describe('aggregateReports', () => {
 });
 
 describe('mergeDurations', () => {
-  it('latest run wins per classname; orphans preserved', () => {
+  it('smooths changes, seeds new classes and discards deleted classes', () => {
     const prev = { 'a.A': 5, 'a.Deleted': 7 };
     const fresh = { 'a.A': 3, 'a.New': 2 };
     expect(mergeDurations(prev, fresh)).toEqual({
-      'a.A': 3,
-      'a.Deleted': 7,
+      'a.A': 4.5,
       'a.New': 2,
     });
+  });
+
+  it('limits the effect of one slow JVM startup', () => {
+    expect(mergeDurations({ A: 2 }, { A: 180, B: 1e100 })).toEqual({ A: 3 });
   });
 
   it('ignores non-positive or non-finite fresh values', () => {
@@ -147,54 +150,142 @@ describe('writeDurations', () => {
   });
 });
 
-describe('main (CLI integration)', () => {
-  it('writes GITHUB_OUTPUT counters and merged durations file', async () => {
-    const reportsDir = join(tmp, 'reports');
-    mkdirSync(reportsDir);
-    writeFileSync(
-      join(reportsDir, 'TEST-a.A.xml'),
-      `<testsuite name="a.A" time="1.5" tests="3" failures="1" errors="0" skipped="0"/>`,
-    );
-    const outPath = join(tmp, 'durations.json');
-    const ghOut = join(tmp, 'gh-output');
-    writeFileSync(ghOut, '');
-    const summary = await main(
-      [`--reports-dir=${reportsDir}`, `--durations-output=${outPath}`],
-      { GITHUB_OUTPUT: ghOut },
-    );
-    expect(summary.total).toBe(3);
-    expect(summary.failed).toBe(1);
-    expect(summary.passed).toBe(2);
-    expect(summary.mergedClasses).toBe(1);
+const validation = join(REPO_ROOT, 'fixtures/validation');
+const alpha = 'org.acme.AlphaTest';
+const beta = 'org.acme.BetaTest';
 
-    const gh = readFileSync(ghOut, 'utf8');
-    expect(gh).toMatch(/^total=3$/m);
-    expect(gh).toMatch(/^passed=2$/m);
-    expect(gh).toMatch(/^failed=1$/m);
+function createRun(groups = [[alpha], [beta]]) {
+  const reports = join(tmp, 'reports');
+  const manifest = {
+    splitTotal: groups.length,
+    totalTests: groups.flat().length,
+    buckets: groups.map((names, index) => ({
+      index,
+      totalDuration: names.length,
+      testCount: names.length,
+      tests: names.map((classname) => ({
+        classname, duration: 1, isNew: true,
+        provider: classname.endsWith('IT') ? 'failsafe' : 'surefire',
+      })),
+    })),
+  };
+  const shard = (index) => join(reports, `test-results-${index}`);
+  const report = (index, classname) => join(shard(index),
+    classname.endsWith('IT') ? 'failsafe-reports' : 'surefire-reports', `TEST-${classname}.xml`);
+  for (const bucket of manifest.buckets) {
+    mkdirSync(shard(bucket.index), { recursive: true });
+    writeFileSync(join(shard(bucket.index), 'execution.json'),
+      JSON.stringify({ index: bucket.index, exitCode: 0, elapsedMs: 900 }));
+    for (const { classname, provider } of bucket.tests) {
+      mkdirSync(join(shard(bucket.index), `${provider}-reports`), { recursive: true });
+      const source = classname.startsWith('org.example.') ? FIXTURE_REPORTS : validation;
+      copyFileSync(join(source, `TEST-${classname}.xml`), report(bucket.index, classname));
+    }
+  }
+  const manifestFile = join(tmp, 'manifest.json');
+  const output = join(tmp, 'durations.json');
+  const github = join(tmp, 'github-output');
+  const summary = join(tmp, 'summary');
+  function run(env = {}) {
+    writeFileSync(manifestFile, JSON.stringify(manifest));
+    return main([`--manifest=${manifestFile}`, `--reports-dir=${reports}`, `--durations-output=${output}`],
+      { GITHUB_OUTPUT: github, GITHUB_STEP_SUMMARY: summary, ...env });
+  }
+  return { run, reports, manifest, output, github, summary, report, shard };
+}
 
-    const wrote = JSON.parse(readFileSync(outPath, 'utf8'));
-    expect(wrote.durations).toEqual({ 'a.A': 1.5 });
+describe('manifest and execution validation', () => {
+  it('counts nested, repeated and disabled cases, including Maven zero-count parent suites', async () => {
+    const { run, output, github, summary } = createRun([
+      [alpha, 'org.example.SkippedTest'], ['org.acme.ExampleIT', 'org.acme.OuterTest'],
+    ]);
+    const result = await run();
+    expect(result).toMatchObject({ total: 10, passed: 7, skipped: 3, success: true });
+    expect(readFileSync(github, 'utf8')).toContain('passed=7');
+    expect(readFileSync(summary, 'utf8')).toContain('Coverage validated');
+    expect(readFileSync(summary, 'utf8')).toContain('Estimated test speedup');
+    expect(loadPreviousDurations(output)).toMatchObject({ 'org.acme.OuterTest': 1, 'org.acme.ExampleIT': 0.078 });
+    expect(Object.keys(loadPreviousDurations(output))).toHaveLength(4);
   });
 
-  it('merges in a previously cached durations file', async () => {
-    const reportsDir = join(tmp, 'reports');
-    mkdirSync(reportsDir);
-    writeFileSync(
-      join(reportsDir, 'TEST-a.A.xml'),
-      `<testsuite name="a.A" time="10" tests="1" failures="0" errors="0" skipped="0"/>`,
-    );
-    const prev = join(tmp, 'prev.json');
-    writeFileSync(prev, JSON.stringify({ durations: { 'a.A': 5, 'a.Untouched': 99 } }));
-    const outPath = join(tmp, 'durations.json');
-    await main(
-      [
-        `--reports-dir=${reportsDir}`,
-        `--previous-durations=${prev}`,
-        `--durations-output=${outPath}`,
-      ],
-      {},
-    );
-    const wrote = JSON.parse(readFileSync(outPath, 'utf8'));
-    expect(wrote.durations).toEqual({ 'a.A': 10, 'a.Untouched': 99 });
+  it('uses the split snapshot for rolling timings', async () => {
+    const { run, manifest, output } = createRun([[alpha]]);
+    manifest.buckets[0].tests[0].isNew = false;
+    await run();
+    expect(loadPreviousDurations(output)[alpha]).toBeCloseTo(0.75 + 0.25 * 0.077);
+  });
+
+  it('rejects inconsistent and duplicate assignments', () => {
+    const { manifest } = createRun();
+    manifest.buckets[1].tests[0].classname = alpha;
+    expect(() => validateManifest(manifest)).toThrow(/duplicate assignment/);
+    expect(() => validateManifest({ buckets: [], splitTotal: 0 })).toThrow(/manifest/);
+  });
+
+  it('keeps duplicate filenames on separate shards visible', () => {
+    const { manifest, reports, report } = createRun();
+    copyFileSync(report(0, alpha), report(1, alpha));
+    expect(() => validateResults(manifest, reports)).toThrow(/Duplicate test suite/);
+  });
+
+  it('rejects repeated suites within one shard', async () => {
+    const { run, report } = createRun();
+    copyFileSync(report(0, alpha), report(0, 'copy'));
+    await expect(run()).rejects.toThrow(/Duplicate/);
+  });
+
+  it('rejects a nested invocation reported in both parent and child suites', async () => {
+    const { run, shard } = createRun([['org.acme.ExampleIT']]);
+    copyFileSync(join(validation, 'TEST-duplicate-nested.xml'),
+      join(shard(0), 'failsafe-reports/TEST-duplicate-nested.xml'));
+    await expect(run()).rejects.toThrow(/Duplicate test case/);
+  });
+
+  it('rejects swapped assignments even with the same total', async () => {
+    const { run, manifest } = createRun();
+    const [a, b] = manifest.buckets;
+    [a.tests, b.tests] = [b.tests, a.tests];
+    await expect(run()).rejects.toThrow(/wrong shard/);
+  });
+
+  it('rejects a class silently missed by Maven', async () => {
+    const { run, report } = createRun([[alpha, beta]]);
+    rmSync(report(0, alpha));
+    await expect(run()).rejects.toThrow(/missing test classes: org.acme.AlphaTest/);
+  });
+
+  it.each([
+    ['artifact', ({ shard }) => rmSync(shard(1), { recursive: true }), /Missing results artifact/],
+    ['empty shard', ({ report }) => rmSync(report(1, beta)), /no test results/],
+    ['interruption', ({ shard }) => rmSync(join(shard(0), 'execution.json')), /completion record/],
+    ['nonzero exit', ({ shard }) => writeFileSync(join(shard(1), 'execution.json'),
+      JSON.stringify({ index: 1, elapsedMs: 100, exitCode: 1 })), /Maven failed/],
+    ['wrong provider', ({ manifest }) => { manifest.buckets[0].tests[0].provider = 'failsafe'; }, /plugin/],
+    ['invalid encoding', ({ report }) => writeFileSync(report(0, alpha), Buffer.from([255])), /Unreadable/],
+  ])('rejects %s without touching history', async (_, change, message) => {
+    const ctx = createRun();
+    writeFileSync(ctx.output, 'old timings');
+    change(ctx);
+    await expect(ctx.run({ INPUT_FAIL_ON_FAILURE: 'false' })).rejects.toThrow(message);
+    expect(readFileSync(ctx.output, 'utf8')).toBe('old timings');
+  });
+
+  it.each([
+    ['truncated', /Unreadable/], ['empty', /no test results/], ['partial', /Inconsistent/],
+    ['wrong-class', /Unexpected test case/], ['hidden-failure', /failed or errored/],
+  ])('rejects %s XML', async (fixture, message) => {
+    const { run, report, output } = createRun();
+    copyFileSync(join(validation, `TEST-${fixture}.xml`), report(0, alpha));
+    await expect(run()).rejects.toThrow(message);
+    expect(loadPreviousDurations(output)).toEqual({});
+  });
+
+  it('exposes failures and errors but never saves them, even in reporting-only mode', async () => {
+    const { run, github, output } = createRun([['org.example.FailingTest']]);
+    await expect(run()).rejects.toThrow(/failed or errored/);
+    const result = await run({ INPUT_FAIL_ON_FAILURE: 'false' });
+    expect(result).toMatchObject({ total: 3, failed: 1, errors: 1, success: false });
+    expect(readFileSync(github, 'utf8')).toContain('success=false');
+    expect(loadPreviousDurations(output)).toEqual({});
   });
 });

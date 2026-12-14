@@ -1,187 +1,149 @@
 #!/usr/bin/env node
-/**
- * Aggregate JUnit XML reports from all parallel shards and produce:
- *   - a consolidated `durations.json` (per fully-qualified classname) used as
- *     the next run's historical baseline, and
- *   - aggregate pass/fail/skip/error counters surfaced as action outputs and
- *     a GitHub step summary.
- *
- * CLI usage:
- *
- *   node scripts/merge.js \
- *     --reports-dir=./merged-reports \
- *     --previous-durations=./test-durations/durations.json \
- *     --durations-output=./test-durations/durations.json
- *
- * The previous-durations file (if present) is merged with the freshly parsed
- * data; the latest run wins per classname.
- */
-
 import {
-  readFileSync,
-  writeFileSync,
-  readdirSync,
-  mkdirSync,
-  existsSync,
-  appendFileSync,
+  appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
-import { join, dirname, sep } from 'node:path';
-import { XMLParser } from 'fast-xml-parser';
+import { basename, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  addCounters, emptyCounters, loadDurationsFromJson, outerClass, parseReport, reportFiles, validTime,
+} from './junit.js';
 
-const xmlParser = new XMLParser({
-  ignoreAttributes: false,
-  attributeNamePrefix: '',
-  parseAttributeValue: true,
-  allowBooleanAttributes: true,
-  trimValues: true,
-});
+export { parseReport, loadDurationsFromJson as loadPreviousDurations };
 
-function walk(rootDir) {
-  const out = [];
-  if (!existsSync(rootDir)) return out;
-  const stack = [rootDir];
-  while (stack.length) {
-    const dir = stack.pop();
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isFile()) {
-        out.push(full);
-      }
-    }
-  }
-  return out;
-}
-
-function collectSuites(doc) {
-  const root = doc && (doc.testsuite ?? doc.testsuites);
-  if (!root) return [];
-  if (Array.isArray(root)) return root.flatMap(collectFromNode);
-  return collectFromNode(root);
-}
-
-function collectFromNode(node) {
-  if (!node) return [];
-  if (node.testsuite) {
-    return Array.isArray(node.testsuite) ? node.testsuite : [node.testsuite];
-  }
-  return [node];
-}
-
-function collectCases(suite) {
-  if (!suite || !suite.testcase) return [];
-  return Array.isArray(suite.testcase) ? suite.testcase : [suite.testcase];
-}
-
-/**
- * Parse a single TEST-*.xml document and return:
- *   - durations: { [classname]: seconds }
- *   - counters: { tests, failures, errors, skipped }
- *
- * @param {string} xmlText
- */
-export function parseReport(xmlText) {
-  const durations = {};
-  const counters = { tests: 0, failures: 0, errors: 0, skipped: 0 };
-  let doc;
-  try {
-    doc = xmlParser.parse(xmlText);
-  } catch {
-    return { durations, counters };
-  }
-  for (const suite of collectSuites(doc)) {
-    if (!suite || typeof suite.name !== 'string') continue;
-    const t = Number(suite.time);
-    if (Number.isFinite(t)) {
-      durations[suite.name] = (durations[suite.name] || 0) + t;
-    }
-    // Prefer suite-level attribute counts when present; fall through to a
-    // case-by-case walk otherwise so we are resilient to nonstandard writers.
-    const suiteTests = Number(suite.tests);
-    const suiteFailures = Number(suite.failures);
-    const suiteErrors = Number(suite.errors);
-    const suiteSkipped = Number(suite.skipped);
-    if (Number.isFinite(suiteTests)) {
-      counters.tests += suiteTests;
-      counters.failures += Number.isFinite(suiteFailures) ? suiteFailures : 0;
-      counters.errors += Number.isFinite(suiteErrors) ? suiteErrors : 0;
-      counters.skipped += Number.isFinite(suiteSkipped) ? suiteSkipped : 0;
-    } else {
-      for (const tc of collectCases(suite)) {
-        counters.tests++;
-        if (tc.failure) counters.failures++;
-        else if (tc.error) counters.errors++;
-        else if (tc.skipped !== undefined) counters.skipped++;
-      }
-    }
-  }
-  return { durations, counters };
-}
-
-/**
- * Aggregate every TEST-*.xml under reportsDir (recursively).
- *
- * @param {string} reportsDir
- * @returns {{ durations: Record<string, number>, counters: {tests:number,failures:number,errors:number,skipped:number}, files: number }}
- */
 export function aggregateReports(reportsDir) {
-  const durations = {};
-  const counters = { tests: 0, failures: 0, errors: 0, skipped: 0 };
+  const durations = Object.create(null);
+  const counters = emptyCounters();
+  const suites = [];
   let files = 0;
-  for (const fullPath of walk(reportsDir)) {
-    const name = fullPath.split(sep).pop();
-    if (!name.startsWith('TEST-') || !name.endsWith('.xml')) continue;
-    files++;
-    let text;
-    try {
-      text = readFileSync(fullPath, 'utf8');
-    } catch {
-      continue;
+  if (existsSync(reportsDir)) {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    for (const path of reportFiles(reportsDir)) {
+      try {
+        const parsed = parseReport(decoder.decode(readFileSync(path)));
+        addCounters(counters, parsed.counters);
+        for (const [name, time] of Object.entries(parsed.durations)) {
+          durations[name] = (durations[name] ?? 0) + time;
+        }
+        for (const suite of parsed.suites) suites.push({ ...suite, path });
+        files++;
+      } catch (error) {
+        throw new Error(`Unreadable JUnit report ${path}: ${error.message}`);
+      }
     }
-    const parsed = parseReport(text);
-    for (const [k, v] of Object.entries(parsed.durations)) {
-      durations[k] = (durations[k] || 0) + v;
-    }
-    counters.tests += parsed.counters.tests;
-    counters.failures += parsed.counters.failures;
-    counters.errors += parsed.counters.errors;
-    counters.skipped += parsed.counters.skipped;
   }
-  return { durations, counters, files };
+  return { durations, counters, files, suites };
 }
 
-/**
- * Merge fresh durations with the previously cached file. Latest run wins per
- * classname; any classes only present in the previous file are preserved so
- * lightly-touched branches keep their baseline.
- */
+export function validateManifest(manifest) {
+  const { splitTotal, totalTests, buckets } = manifest;
+  if (!Array.isArray(buckets) || !buckets.length || buckets.length !== splitTotal) {
+    throw new Error('Invalid shard manifest: inconsistent shard count');
+  }
+  const assignments = new Map();
+  for (const [index, bucket] of buckets.entries()) {
+    if (index !== bucket.index || !Array.isArray(bucket.tests) || !bucket.tests.length ||
+        bucket.testCount !== bucket.tests.length) {
+      throw new Error(`Invalid or empty manifest bucket ${index}`);
+    }
+    for (const { classname, provider } of bucket.tests) {
+      if (!classname || !['surefire', 'failsafe'].includes(provider) || assignments.has(classname)) {
+        throw new Error(`Invalid or duplicate assignment for ${classname}`);
+      }
+      assignments.set(classname, { index, provider });
+    }
+  }
+  if (assignments.size !== totalTests) throw new Error('Inconsistent manifest class count');
+  return assignments;
+}
+
+function readArtifacts(reportsDir, buckets) {
+  const artifacts = new Map();
+  for (const name of readdirSync(reportsDir)) {
+    const match = /-(\d+)$/.exec(name);
+    const index = match && Number(match[1]);
+    if (!buckets[index] || artifacts.has(index)) throw new Error(`Unexpected or duplicate shard artifact: ${name}`);
+    const dir = join(reportsDir, name);
+    const marker = join(dir, 'execution.json');
+    if (!existsSync(marker)) throw new Error(`Shard ${index} has no Maven completion record`);
+    const status = JSON.parse(readFileSync(marker, 'utf8'));
+    if (status.index !== index || !Number.isSafeInteger(status.exitCode) ||
+        !Number.isSafeInteger(status.elapsedMs) || status.elapsedMs < 0) {
+      throw new Error(`Invalid completion record for shard ${index}`);
+    }
+    artifacts.set(index, { dir, exitCode: status.exitCode, elapsedMs: status.elapsedMs });
+  }
+  return artifacts;
+}
+
+export function validateResults(manifest, reportsDir) {
+  const assignments = validateManifest(manifest);
+  const artifacts = readArtifacts(reportsDir, manifest.buckets);
+  const counters = emptyCounters();
+  const durations = Object.create(null);
+  const seenSuites = new Set();
+  const caseSuites = new Map();
+  const covered = new Set();
+  const shards = [];
+  let files = 0;
+  for (const bucket of manifest.buckets) {
+    const { index } = bucket;
+    const artifact = artifacts.get(index);
+    if (!artifact) throw new Error(`Missing results artifact for shard ${index}`);
+    const result = aggregateReports(artifact.dir);
+    if (!result.files || !result.counters.tests) throw new Error(`Shard ${index} has no test results`);
+    for (const suite of result.suites) {
+      const owner = outerClass(suite.name);
+      const expected = assignments.get(owner);
+      if (seenSuites.has(suite.name)) throw new Error(`Duplicate test suite ${suite.name} on shard ${index}`);
+      seenSuites.add(suite.name);
+      if (!expected || expected.index !== index ||
+          basename(dirname(suite.path)) !== `${expected.provider}-reports`) {
+        throw new Error(`Unexpected class or wrong shard/plugin for ${suite.name} on shard ${index}`);
+      }
+      if (Number(suite.attributes.tests) > 0 && !suite.cases.length) {
+        throw new Error(`Missing test cases in ${suite.path}`);
+      }
+      for (const test of suite.cases) {
+        if (outerClass(test.classname) !== owner) {
+          throw new Error(`Unexpected test case ${test.classname} in ${suite.path}`);
+        }
+        // Parameterized invocations can share a display name in one suite.
+        // A nested case reported in two different suites has been counted twice.
+        const key = `${test.classname}#${test.name}`;
+        if (caseSuites.has(key) && caseSuites.get(key) !== suite.name) {
+          throw new Error(`Duplicate test case ${key} across suites`);
+        }
+        caseSuites.set(key, suite.name);
+        // Skipped cases are explicit JUnit evidence, including @Disabled classes.
+        covered.add(owner);
+      }
+    }
+    const missing = bucket.tests.map((t) => t.classname).filter((name) => !covered.has(name));
+    if (missing.length) throw new Error(`Shard ${index} missing test classes: ${missing.join(', ')}`);
+    files += result.files;
+    addCounters(counters, result.counters);
+    Object.assign(durations, result.durations);
+    shards.push({
+      index, estimated: bucket.totalDuration, actual: Object.values(result.durations).reduce((a, b) => a + b, 0),
+      elapsed: artifact.elapsedMs / 1000, exitCode: artifact.exitCode,
+    });
+  }
+  return { counters, durations, shards, files };
+}
+
+// Give each new observation 25% weight and cap one-off spikes (such as JVM
+// startup) at three times the previous measurement. Only current classes survive.
 export function mergeDurations(previous, fresh) {
-  const merged = { ...previous };
-  for (const [k, v] of Object.entries(fresh)) {
-    if (Number.isFinite(v) && v > 0) merged[k] = v;
+  const merged = Object.create(null);
+  for (const [name, time] of Object.entries(fresh)) {
+    const prior = previous[name];
+    if (!validTime(time)) {
+      if (validTime(prior)) merged[name] = prior;
+    } else {
+      merged[name] = validTime(prior) ? 0.75 * prior + 0.25 * Math.min(time, 3 * prior) : time;
+    }
   }
   return merged;
-}
-
-export function loadPreviousDurations(path) {
-  if (!path || !existsSync(path)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'));
-    if (parsed && typeof parsed === 'object' && parsed.durations && typeof parsed.durations === 'object') {
-      return parsed.durations;
-    }
-    if (parsed && typeof parsed === 'object') return parsed;
-  } catch {
-    // fall through
-  }
-  return {};
 }
 
 export function writeDurations(path, durations) {
@@ -195,83 +157,82 @@ export function writeDurations(path, durations) {
   return payload;
 }
 
-// ---------------------------------------------------------------------------
-// CLI orchestration
-// ---------------------------------------------------------------------------
-
-function parseArgs(argv) {
-  const out = {};
-  for (const arg of argv) {
-    if (!arg.startsWith('--')) continue;
-    const eq = arg.indexOf('=');
-    if (eq === -1) out[arg.slice(2)] = 'true';
-    else out[arg.slice(2, eq)] = arg.slice(eq + 1);
-  }
-  return out;
+function summaryMarkdown(summary, shards, tests) {
+  const total = shards.reduce((sum, shard) => sum + shard.actual, 0);
+  const slowest = Math.max(...shards.map((shard) => shard.actual));
+  return [
+    '### Aggregated test results',
+    '',
+    `Coverage validated for **${tests.length} classes** on **${shards.length} shards**. ${tests.filter((t) => t.isNew).length} new classes.`,
+    '',
+    `${summary.total} tests · ${summary.passed} passed · ${summary.failed} failed · ${summary.errors} errors · ${summary.skipped} skipped`,
+    '',
+    '| Shard | Estimated JUnit time | Actual JUnit time | Maven elapsed | Exit code |',
+    '|---:|---:|---:|---:|---:|',
+    ...shards.map((s) => `| ${s.index} | ${s.estimated.toFixed(2)}s | ${s.actual.toFixed(2)}s | ${s.elapsed.toFixed(2)}s | ${s.exitCode} |`),
+    '',
+    slowest > 0
+      ? `Estimated test speedup **${(total / slowest).toFixed(2)}×** (sum of JUnit times / slowest shard, excluding setup). Slowest shard **${((slowest * shards.length / total - 1) * 100).toFixed(1)}%** above average.`
+      : 'JUnit timings unavailable.',
+    '',
+  ].join('\n');
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
-  const args = parseArgs(argv);
+  const args = Object.fromEntries(argv.map((arg) => arg.slice(2).split(/=(.*)/s)));
   const reportsDir = args['reports-dir'] || env.INPUT_REPORTS_DIR || './merged-reports';
-  const previousDurationsPath = args['previous-durations'] || env.INPUT_PREVIOUS_DURATIONS || '';
-  const durationsOutput =
-    args['durations-output'] || env.INPUT_DURATIONS_OUTPUT || './test-durations/durations.json';
+  const manifestPath = args.manifest || env.INPUT_MANIFEST || './shards/manifest.json';
+  const durationsOutput = args['durations-output'] || env.INPUT_DURATIONS_OUTPUT || './test-durations/durations.json';
 
-  const { durations, counters, files } = aggregateReports(reportsDir);
-  const previous = loadPreviousDurations(previousDurationsPath);
-  const merged = mergeDurations(previous, durations);
-  const payload = writeDurations(durationsOutput, merged);
+  let manifest;
+  let result;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    result = validateResults(manifest, reportsDir);
+  } catch (error) {
+    if (env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(env.GITHUB_STEP_SUMMARY, '### Test coverage validation failed\n\nSee the merge log for details. Timings were not saved.\n');
+    }
+    throw error;
+  }
 
-  const passed = counters.tests - counters.failures - counters.errors - counters.skipped;
+  const { counters, durations, shards, files } = result;
+  const tests = manifest.buckets.flatMap((b) => b.tests);
+  const failedShards = shards.filter((s) => s.exitCode !== 0);
+  const success = !failedShards.length && !counters.failures && !counters.errors;
   const summary = {
     files,
     total: counters.tests,
-    passed,
+    passed: counters.tests - counters.failures - counters.errors - counters.skipped,
     failed: counters.failures,
     errors: counters.errors,
     skipped: counters.skipped,
-    previousClasses: Object.keys(previous).length,
-    freshClasses: Object.keys(durations).length,
-    mergedClasses: payload.classCount,
-    durationsOutput,
+    success,
   };
   console.log(JSON.stringify(summary, null, 2));
-
   if (env.GITHUB_OUTPUT) {
-    const out = [
-      `total=${counters.tests}`,
-      `passed=${passed}`,
-      `failed=${counters.failures}`,
-      `errors=${counters.errors}`,
-      `skipped=${counters.skipped}`,
-      `files=${files}`,
-      `merged-classes=${payload.classCount}`,
-      `durations-path=${durationsOutput}`,
-    ].join('\n');
-    appendFileSync(env.GITHUB_OUTPUT, out + '\n');
+    for (const [key, value] of Object.entries(summary)) appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }
-  if (env.GITHUB_STEP_SUMMARY) {
-    const md = [
-      `### Aggregated test results`,
-      '',
-      '| Metric | Count |',
-      '|--------|------:|',
-      `| Total | ${counters.tests} |`,
-      `| Passed | ${passed} |`,
-      `| Failed | ${counters.failures} |`,
-      `| Errors | ${counters.errors} |`,
-      `| Skipped | ${counters.skipped} |`,
-      `| Report files merged | ${files} |`,
-      `| Classes in timing cache | ${payload.classCount} |`,
-      '',
-    ].join('\n');
-    appendFileSync(env.GITHUB_STEP_SUMMARY, md);
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown(summary, shards, tests));
+
+  if (!success) {
+    if (failedShards.length) throw new Error(`Maven failed on shard(s) ${failedShards.map((s) => s.index).join(', ')}`);
+    if (env.INPUT_FAIL_ON_FAILURE !== 'false') throw new Error('Tests failed or errored');
+    return summary;
   }
 
+  // Use the history that was actually used to plan the split, even if a
+  // concurrent run has saved a newer cache since setup.
+  const previous = loadDurationsFromJson(args['previous-durations'] || env.INPUT_PREVIOUS_DURATIONS);
+  for (const test of tests) {
+    if (!test.isNew) previous[test.classname] = test.duration;
+    durations[test.classname] ??= 0;
+  }
+  writeDurations(durationsOutput, mergeDurations(previous, durations));
   return summary;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
     console.error(err.stack || err.message || String(err));
     process.exit(1);

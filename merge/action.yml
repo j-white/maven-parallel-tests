@@ -1,35 +1,28 @@
 name: 'Parallel Maven Tests - Merge Reports'
-description: >-
-  Downloads every per-shard JUnit XML artifact, renders a unified GitHub Check,
-  aggregates per-class durations, and saves the refreshed timings dictionary
-  back to the cache so subsequent runs have an accurate baseline.
-author: 'parallel-maven-tests'
+description: 'Validate each shard against the manifest, summarize JUnit results and cache successful timings.'
 
 inputs:
+  shards-artifact-name:
+    description: 'Manifest artifact produced by setup.'
+    default: 'parallel-test-shards'
   results-artifact-pattern:
-    description: 'Pattern matching per-shard results artifacts (default test-results-*).'
-    required: false
+    description: 'Glob matching per-shard results artifacts.'
     default: 'test-results-*'
   cache-key-prefix:
-    description: 'Cache key prefix used by the setup action; must match for persistence to chain.'
-    required: false
+    description: 'Timing cache prefix shared with setup.'
     default: 'maven-test-timings'
   durations-dir:
-    description: 'Local directory used to write the refreshed durations.json.'
-    required: false
+    description: 'Timing cache directory relative to the workspace, shared with setup.'
     default: 'test-durations'
   report-name:
-    description: 'Display name for the unified JUnit GitHub Check.'
-    required: false
+    description: 'Display name for the optional GitHub Check.'
     default: 'Test Results'
   fail-on-failure:
-    description: 'When true, exits non-zero if any aggregated test failed/errored.'
-    required: false
+    description: 'Fail on JUnit failures even when Maven exited successfully.'
     default: 'true'
   publish-check:
-    description: 'When true, posts a unified JUnit summary via mikepenz/action-junit-report.'
-    required: false
-    default: 'true'
+    description: 'Publish a GitHub Check in addition to the job summary. Requires checks: write.'
+    default: 'false'
 
 outputs:
   total:
@@ -51,60 +44,46 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Download all per-shard test results
+    - name: Download expected assignments
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.shards-artifact-name }}
+        path: ${{ runner.temp }}/parallel-test-shards
+
+    - name: Download results in separate artifact directories
+      id: results
       uses: actions/download-artifact@v4
       with:
         pattern: ${{ inputs.results-artifact-pattern }}
-        path: ${{ github.workspace }}/.merged-test-results
-        merge-multiple: true
+        path: ${{ runner.temp }}/merged-test-results
+        merge-multiple: false
 
-    - name: Restore previous timings cache (for delta merge)
-      id: cache-restore
-      uses: actions/cache/restore@v4
-      with:
-        path: ${{ github.workspace }}/${{ inputs.durations-dir }}
-        key: ${{ inputs.cache-key-prefix }}-restore-${{ github.run_id }}
-        restore-keys: |
-          ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-
-          ${{ inputs.cache-key-prefix }}-${{ github.event.repository.default_branch }}-
-          ${{ inputs.cache-key-prefix }}-
+    - name: Validate coverage and aggregate JUnit results
+      id: merge
+      shell: bash
+      env:
+        INPUT_MANIFEST: ${{ runner.temp }}/parallel-test-shards/manifest.json
+        INPUT_REPORTS_DIR: ${{ runner.temp }}/merged-test-results
+        INPUT_DURATIONS_OUTPUT: ${{ inputs.durations-dir }}/durations.json
+        INPUT_FAIL_ON_FAILURE: ${{ inputs.fail-on-failure }}
+      run: node "${GITHUB_ACTION_PATH}/../scripts/merge.js"
 
     - name: Publish unified JUnit report
-      if: inputs.publish-check == 'true'
+      if: always() && inputs.publish-check == 'true' && steps.results.outcome == 'success'
       uses: mikepenz/action-junit-report@5f47764eec0e1c1f19f40c8e60a5ba47e47015c5 # v5.5.1
       with:
-        report_paths: ${{ github.workspace }}/.merged-test-results/**/TEST-*.xml
+        report_paths: ${{ runner.temp }}/merged-test-results/**/TEST-*.xml
         check_name: ${{ inputs.report-name }}
         require_tests: true
         detailed_summary: true
         include_passed: false
         fail_on_failure: ${{ inputs.fail-on-failure }}
-        comment: false
 
-    - name: Aggregate durations and counters
-      id: merge
-      shell: bash
-      env:
-        INPUT_REPORTS_DIR: ${{ github.workspace }}/.merged-test-results
-        INPUT_PREVIOUS_DURATIONS: ${{ github.workspace }}/${{ inputs.durations-dir }}/durations.json
-        INPUT_DURATIONS_OUTPUT: ${{ github.workspace }}/${{ inputs.durations-dir }}/durations.json
-      run: |
-        node "${GITHUB_ACTION_PATH}/../scripts/merge.js"
-
-    - name: Save refreshed timings cache
-      if: always() && github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    - name: Save validated timings
+      if: >-
+        success() && steps.merge.outputs.success == 'true' &&
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@v4
       with:
-        path: ${{ github.workspace }}/${{ inputs.durations-dir }}
-        key: ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-${{ github.sha }}
-
-    - name: Enforce overall pass/fail
-      if: inputs.fail-on-failure == 'true'
-      shell: bash
-      run: |
-        FAILED='${{ steps.merge.outputs.failed }}'
-        ERRORS='${{ steps.merge.outputs.errors }}'
-        if [[ "${FAILED:-0}" -gt 0 || "${ERRORS:-0}" -gt 0 ]]; then
-          echo "Aggregated failures: ${FAILED}, errors: ${ERRORS}" >&2
-          exit 1
-        fi
+        path: ${{ inputs.durations-dir }}/durations.json
+        key: ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}

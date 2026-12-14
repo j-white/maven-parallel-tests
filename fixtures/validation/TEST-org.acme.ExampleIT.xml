@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-failsafe-plugin/xsd/failsafe-test-report.xsd" version="3.0.2" name="org.acme.ExampleIT" time="0.078" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="inherited" classname="org.acme.ExampleIT" time="0.008"/>
+  <testcase name="disabled" classname="org.acme.ExampleIT$Inputs" time="0.0">
+    <skipped message="Exercise skipped test reporting"/>
+  </testcase>
+  <testcase name="positive(int)[1]" classname="org.acme.ExampleIT$Inputs" time="0.038"/>
+  <testcase name="positive(int)[2]" classname="org.acme.ExampleIT$Inputs" time="0.001"/>
+</testsuite>

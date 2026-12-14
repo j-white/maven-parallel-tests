@@ -1,174 +1,64 @@
-# Example: adopting parallel-maven-tests in a real Maven repo.
-#
-# This file is documentation, not an active workflow. Copy the jobs into your
-# repo's .github/workflows/<name>.yml and adjust as needed. The shape mirrors
-# a typical deployment pipeline (build -> test matrix -> merge -> deploy) and
-# preserves a hardcoded postgres service for tests that need it (drop the
-# services block if your tests use Testcontainers / Quarkus Dev Services
-# instead).
-
-name: parallel-maven-pipeline (example)
-
-on: [push]
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
+# Use the individual actions when each runner needs its own services.
+# Pin all three actions to the same commit for deployment workflows.
+name: Maven tests with PostgreSQL
+on: [push, pull_request]
 
 permissions:
-  id-token: write
   contents: read
-  checks: write
-  pull-requests: write
-
-env:
-  SPLIT_TOTAL: '5'
 
 jobs:
-  init:
-    name: Init (build + split)
+  split:
     runs-on: ubuntu-latest
     outputs:
-      matrix-json: ${{ steps.split.outputs.matrix-json }}
+      shards: ${{ steps.split.outputs.matrix-json }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Java 21
-        uses: actions/setup-java@v4
+      - id: split
+        uses: j-white/maven-parallel-tests/setup@main
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: 'maven'
-          cache-dependency-path: pom.xml
-
-      - name: Build app (no tests)
-        # If you're on Quarkus, this is also where the container image build
-        # happens once (-Dquarkus.container-image.build=true) so it doesn't
-        # repeat on every shard.
-        run: mvn --batch-mode --no-transfer-progress package -DskipTests=true -Dquarkus.container-image.build=true
-
-      - name: Save Docker image for downstream deploy
-        run: |
-          docker save runner/my-app:1.0.0-SNAPSHOT | gzip > /tmp/image.tar.gz
-          echo "Saved $(du -h /tmp/image.tar.gz | cut -f1)"
-
-      - name: Upload built target/ for matrix
-        uses: actions/upload-artifact@v4
-        with:
-          name: built-target
-          path: |
-            target
-            !target/surefire-reports
-            !target/failsafe-reports
-          retention-days: 1
-
-      - name: Upload Docker image for deploy job
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-image
-          path: /tmp/image.tar.gz
-          retention-days: 1
-
-      - name: Split tests across ${{ env.SPLIT_TOTAL }} shards
-        id: split
-        uses: j-white/maven-parallel-tests/setup@v1
-        with:
-          split-total: ${{ env.SPLIT_TOTAL }}
+          split-total: 4
 
   test:
-    name: Test shard ${{ matrix.split-index }}
-    needs: init
+    needs: split
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        split-index: ${{ fromJson(needs.init.outputs.matrix-json) }}
+        shard: ${{ fromJSON(needs.split.outputs.shards) }}
     services:
-      # Each shard gets its own isolated Postgres - no cross-shard contention.
       postgres:
-        image: postgres:16.1
+        image: postgres:16
         env:
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: my_db
+          POSTGRES_DB: test
+        ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-        ports: ['5432:5432']
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Java 21
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
-          cache: 'maven'
-          cache-dependency-path: pom.xml
-
-      - name: Execute shard ${{ matrix.split-index }}
-        uses: j-white/maven-parallel-tests/execute@v1
+          cache: maven
+          settings-path: ${{ runner.temp }}/maven-settings
+          overwrite-settings: false
+      - uses: j-white/maven-parallel-tests/execute@main
         with:
-          split-index: ${{ matrix.split-index }}
-          build-artifact-name: built-target
-          maven-args: test
-          # On Quarkus, also pass -Dquarkus.container-image.build=false so the
-          # init job's image build doesn't repeat on every shard.
-          maven-extra-args: -Dquarkus.container-image.build=false
+          split-index: ${{ matrix.shard }}
 
   merge:
-    name: Merge & aggregate
-    needs: test
-    if: always()
-    runs-on: ubuntu-latest
-    outputs:
-      passed: ${{ steps.merge.outputs.passed }}
-      failed: ${{ steps.merge.outputs.failed }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Merge per-shard reports
-        id: merge
-        uses: j-white/maven-parallel-tests/merge@v1
-
-  deploy:
-    name: Deploy to AWS
-    needs: [test, merge]
-    if: needs.test.result == 'success' && github.ref_name == github.event.repository.default_branch
+    needs: [split, test]
+    if: always() && needs.split.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: j-white/maven-parallel-tests/merge@main
 
-      - name: Download Docker image
-        uses: actions/download-artifact@v4
-        with:
-          name: app-image
-          path: /tmp
-
-      - name: Load Docker image
-        run: docker load -i /tmp/image.tar.gz
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-1
-
-      - name: Login to ECR
-        id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Tag and push
-        env:
-          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
-          ECR_REPOSITORY: my-app
-          IMAGE_TAG: ${{ github.ref_name }}-${{ github.sha }}
-        run: |
-          docker tag runner/my-app:1.0.0-SNAPSHOT $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-          docker tag runner/my-app:1.0.0-SNAPSHOT $ECR_REGISTRY/$ECR_REPOSITORY:latest
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
-
-      - name: Update ECS service
-        run: aws ecs update-service --cluster my-cluster --service my-app --force-new-deployment
+  # A deploy job should require both jobs to succeed.
+  # deploy:
+  #   needs: [test, merge]
+  #   if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+  #   ...

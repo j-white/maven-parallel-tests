@@ -1,0 +1,3 @@
+<testsuite name="org.acme.AlphaTest" tests="2">
+    <testcase name="cheap" classname="org.acme.AlphaTest"/>
+</testsuite>

@@ -8,17 +8,18 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage",
+    "test": "vitest run tests/",
+    "test:watch": "vitest tests/",
+    "test:coverage": "vitest run tests/ --coverage --coverage.include=scripts/*.js",
     "capture-fixtures": "node scripts/capture-fixtures.js",
-    "lint": "node --check scripts/split.js && node --check scripts/merge.js"
+    "lint": "for file in scripts/*.js; do node --check \"$file\" || exit 1; done && bash -n execute/run.sh"
   },
   "dependencies": {
-    "fast-xml-parser": "4.5.0"
+    "saxes": "6.0.0"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "2.1.8",
-    "vitest": "2.1.8"
+    "@vitest/coverage-v8": "4.1.12",
+    "vite": "6.4.6",
+    "vitest": "4.1.12"
   }
 }

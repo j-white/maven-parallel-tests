@@ -1,0 +1,7 @@
+<testsuites>
+    <testsuite name="org.acme.OuterTest" time="0.25" tests="0"/>
+    <testsuite name="org.acme.OuterTest$Inputs" time="0.75" tests="2">
+        <testcase classname="org.acme.OuterTest$Inputs" name="example[1]"/>
+        <testcase classname="org.acme.OuterTest$Inputs" name="example[2]"/>
+    </testsuite>
+</testsuites>

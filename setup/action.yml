@@ -1,61 +1,50 @@
 name: 'Parallel Maven Tests - Setup'
-description: >-
-  Discovers test classes, restores historical timings from the cache, runs
-  First-Fit Decreasing bin-packing across N shards, and outputs a matrix JSON
-  array plus a shards artifact for downstream matrix jobs to consume.
-author: 'parallel-maven-tests'
+description: 'Discover test classes and balance shards by historical JUnit time (LPT).'
 
 inputs:
   split-total:
-    description: 'Number of shards to split tests across.'
-    required: false
+    description: 'Maximum number of shards.'
     default: '5'
+  maven-args:
+    description: 'Match execute. Goals such as verify also discover Failsafe tests.'
+    default: 'test'
   test-globs:
-    description: >-
-      Comma- or newline-separated Maven-style includes patterns. Defaults to
-      Surefire (**/Test*.java, **/*Test.java, ...) and Failsafe (**/IT*.java,
-      ...) defaults.
-    required: false
+    description: 'Comma- or newline-separated Surefire patterns. Defaults to Maven conventions.'
+    default: ''
+  failsafe-globs:
+    description: 'Comma- or newline-separated Failsafe patterns. Defaults to Maven conventions.'
     default: ''
   test-source-dirs:
-    description: >-
-      Comma- or newline-separated source directories to walk, relative to the
-      working directory. Defaults to src/test/java and src/integrationTest/java.
-    required: false
-    default: ''
+    description: 'Comma- or newline-separated test source roots relative to working-directory.'
+    default: 'src/test/java'
   working-directory:
-    description: 'Project root containing pom.xml. Defaults to GITHUB_WORKSPACE.'
-    required: false
-    default: ''
+    description: 'Project root containing pom.xml.'
+    default: '.'
   cache-key-prefix:
-    description: 'Cache key prefix for timings persistence.'
-    required: false
+    description: 'Timing cache prefix shared with merge.'
     default: 'maven-test-timings'
   default-branch:
-    description: 'Branch used as the fallback timings source. Defaults to the repo default branch.'
-    required: false
+    description: 'Fallback branch for timings.'
     default: ${{ github.event.repository.default_branch }}
   shards-artifact-name:
-    description: 'Name of the uploaded shards artifact (consumed by the execute action).'
-    required: false
+    description: 'Shard artifact shared with execute and merge.'
     default: 'parallel-test-shards'
   durations-dir:
-    description: 'Local directory used to read/write the durations cache.'
-    required: false
+    description: 'Timing cache directory relative to the workspace, shared with merge.'
     default: 'test-durations'
 
 outputs:
   matrix-json:
-    description: 'JSON array of shard indices, e.g. [0,1,2,3,4]. Feed into strategy.matrix.split-index.'
+    description: 'JSON array of nonempty shard indices.'
     value: ${{ steps.split.outputs.matrix-json }}
   shards-artifact-name:
-    description: 'Artifact name containing the per-shard inclusion files.'
+    description: 'Name of the shard artifact.'
     value: ${{ inputs.shards-artifact-name }}
   total-tests:
     description: 'Number of discovered test classes.'
     value: ${{ steps.split.outputs.total-tests }}
   new-tests:
-    description: 'Number of tests without historical timing data.'
+    description: 'Number of classes without historical timings.'
     value: ${{ steps.split.outputs.new-tests }}
 
 runs:
@@ -63,32 +52,32 @@ runs:
   steps:
     - name: Restore historical test timings
       uses: actions/cache/restore@v4
+      continue-on-error: true
       with:
-        path: ${{ inputs.working-directory == '' && format('{0}/{1}', github.workspace, inputs.durations-dir) || format('{0}/{1}', inputs.working-directory, inputs.durations-dir) }}
-        key: ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-${{ github.sha }}
+        path: ${{ inputs.durations-dir }}/durations.json
+        key: ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
           ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-
           ${{ inputs.cache-key-prefix }}-${{ inputs.default-branch }}-
-          ${{ inputs.cache-key-prefix }}-
 
-    - name: Compute test split (FFD bin-packing)
+    - name: Compute test split
       id: split
       shell: bash
-      working-directory: ${{ inputs.working-directory == '' && github.workspace || inputs.working-directory }}
       env:
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_MAVEN_ARGS: ${{ inputs.maven-args }}
         INPUT_SPLIT_TOTAL: ${{ inputs.split-total }}
         INPUT_TEST_GLOBS: ${{ inputs.test-globs }}
+        INPUT_FAILSAFE_GLOBS: ${{ inputs.failsafe-globs }}
         INPUT_TEST_SOURCE_DIRS: ${{ inputs.test-source-dirs }}
-        INPUT_OUTPUT_DIR: ${{ github.workspace }}/.parallel-test-shards
-        INPUT_REPORTS_DIR: ${{ inputs.durations-dir }}
+        INPUT_OUTPUT_DIR: ${{ runner.temp }}/parallel-test-shards
         INPUT_DURATIONS_JSON: ${{ inputs.durations-dir }}/durations.json
-      run: |
-        node "${GITHUB_ACTION_PATH}/../scripts/split.js"
+      run: node "${GITHUB_ACTION_PATH}/../scripts/split.js"
 
-    - name: Upload shard inclusion files
+    - name: Upload shard inclusion files and manifest
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.shards-artifact-name }}
-        path: ${{ github.workspace }}/.parallel-test-shards/
+        path: ${{ runner.temp }}/parallel-test-shards/
         retention-days: 1
         if-no-files-found: error

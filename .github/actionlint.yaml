@@ -1,0 +1,6 @@
+# GitHub.com exposes the reusable workflow's identity in the job context.
+# actionlint 1.7.12 does not yet list these properties.
+paths:
+  .github/workflows/maven-parallel-tests.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'

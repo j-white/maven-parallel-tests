@@ -1,0 +1,117 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { SaxesParser } from 'saxes';
+
+export function* walk(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* walk(path);
+    else if (entry.isFile()) yield path;
+  }
+}
+
+export function* reportFiles(dir) {
+  for (const path of walk(dir)) {
+    if (/(?:^|[/\\])TEST-[^/\\]*\.xml$/.test(path)) yield path;
+  }
+}
+
+export function loadDurationsFromJson(path) {
+  if (!path) return {};
+  try {
+    const json = JSON.parse(readFileSync(path, 'utf8'));
+    const values = json.durations ?? json;
+    if (!values || typeof values !== 'object' || Array.isArray(values)) return {};
+    return Object.fromEntries(Object.entries(values).filter(([, time]) => validTime(time)));
+  } catch {
+    return {};
+  }
+}
+
+// A broken clock or corrupt cache must not dominate the entire split.
+export function validTime(seconds) {
+  return Number.isFinite(seconds) && seconds > 0 && seconds <= 86400;
+}
+
+export function outerClass(name) {
+  return name.split('$', 1)[0];
+}
+
+export function emptyCounters() {
+  return { tests: 0, failures: 0, errors: 0, skipped: 0 };
+}
+
+export function addCounters(total, counts) {
+  for (const key of Object.keys(total)) total[key] += counts[key];
+}
+
+function countCases(suite) {
+  const counts = emptyCounters();
+  for (const test of suite.cases) {
+    counts.tests++;
+    if (test.outcome !== 'passed') counts[test.outcome]++;
+  }
+  // Surefire/Failsafe can write tests="0" on an outer class containing
+  // nested cases. Positive counters may never hide missing cases or failures.
+  for (const key of Object.keys(counts)) {
+    if (suite.attributes[key] === undefined) continue;
+    const value = Number(suite.attributes[key]);
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error(`Invalid ${key} in ${suite.name}`);
+    if (suite.cases.length && value > counts[key]) {
+      throw new Error(`Inconsistent ${key} in ${suite.name}: declared ${value}, found ${counts[key]}`);
+    }
+    if (!suite.cases.length) counts[key] = value;
+  }
+  if (counts.failures + counts.errors + counts.skipped > counts.tests) {
+    throw new Error(`Impossible test counts in ${suite.name}`);
+  }
+  return counts;
+}
+
+// Only retain suite and case metadata. A Maven report can contain megabytes
+// of log output, JVM properties and failure traces.
+export function parseReport(xml) {
+  const suites = [];
+  const stack = [];
+  let suite;
+  let test;
+  const parser = new SaxesParser();
+  parser.on('doctype', () => { throw new Error('DOCTYPE is not supported in JUnit reports'); });
+  parser.on('opentag', ({ name, attributes }) => {
+    const parent = stack.at(-1);
+    stack.push(name);
+    if (!parent && name !== 'testsuite' && name !== 'testsuites') {
+      throw new Error('Expected a JUnit testsuite or testsuites root');
+    }
+    if (name === 'testsuite') {
+      if ((parent && parent !== 'testsuites') || !attributes.name?.trim()) {
+        throw new Error('Invalid JUnit testsuite');
+      }
+      suite = { name: attributes.name, time: Number(attributes.time), attributes, cases: [] };
+      suites.push(suite);
+    } else if (name === 'testcase') {
+      if (parent !== 'testsuite' || !attributes.name) throw new Error('Invalid JUnit testcase');
+      test = {
+        classname: attributes.classname ?? suite.name,
+        name: attributes.name,
+        outcome: 'passed',
+      };
+      suite.cases.push(test);
+    } else if (['failure', 'error', 'skipped'].includes(name)) {
+      if (parent !== 'testcase' || test.outcome !== 'passed') throw new Error(`Invalid ${name} element`);
+      test.outcome = name === 'skipped' ? name : name + 's';
+    }
+  });
+  parser.on('closetag', () => stack.pop());
+  parser.write(xml).close();
+  if (!suites.length) throw new Error('No JUnit testsuites found');
+
+  const durations = Object.create(null);
+  const counters = emptyCounters();
+  for (const entry of suites) {
+    const owner = outerClass(entry.name);
+    if (validTime(entry.time)) durations[owner] = (durations[owner] ?? 0) + entry.time;
+    addCounters(counters, countCases(entry));
+  }
+  return { suites, durations, counters };
+}
