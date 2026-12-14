@@ -99,12 +99,12 @@ jobs:
       matrix-json: ${{ steps.split.outputs.matrix-json }}
     steps:
       - &caller
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check out parallel test actions
         if: inputs.enabled || inputs.setup-action != ''
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with: &actions
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -183,7 +183,7 @@ jobs:
         include: ${{ fromJSON(inputs.compare-serial && '[{"split-index":"serial"}]' || '[]') }}
     steps:
       - *caller
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: *actions
       - id: java
         uses: actions/setup-java@v5
@@ -213,7 +213,7 @@ jobs:
       skipped: ${{ steps.merge.outputs.skipped }}
       speedup: ${{ steps.merge.outputs.speedup }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: *actions
       - id: merge
         uses: ./.maven-parallel-tests/merge
