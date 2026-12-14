@@ -1,0 +1,6 @@
+<testsuite name="a.B" time="3">
+    <testcase name="ok" classname="a.B" time="1"/>
+    <testcase name="bad" classname="a.B" time="1"><failure message="x"/></testcase>
+    <testcase name="boom" classname="a.B" time="0.5"><error message="x"/></testcase>
+    <testcase name="skip" classname="a.B" time="0.5"><skipped/></testcase>
+</testsuite>

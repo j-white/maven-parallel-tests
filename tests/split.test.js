@@ -307,10 +307,11 @@ describe('Maven discovery and timing history', () => {
       INPUT_WORKING_DIRECTORY: join(REPO_ROOT, 'fixtures/sample-maven'), GITHUB_WORKSPACE: tmp,
       INPUT_OUTPUT_DIR: join(tmp, 'shards'), INPUT_SPLIT_TOTAL: '9',
     };
-    expect(await main([], config)).toMatchObject({ discovered: 6, splitTotal: 6 });
+    expect(await main([], config)).toMatchObject({ discovered: 7, splitTotal: 7 });
     const result = await main(['--maven-args=verify -Pci'], config);
-    expect(result).toMatchObject({ discovered: 7, splitTotal: 7 });
+    expect(result).toMatchObject({ discovered: 8, splitTotal: 8 });
     const manifest = JSON.parse(readFileSync(join(config.INPUT_OUTPUT_DIR, 'manifest.json')));
+    expect(manifest.buckets.flatMap((b) => b.tests.map((t) => t.classname))).toContain('org.acme.TestClientFactory');
     for (const { index, tests } of manifest.buckets) {
       const itClass = tests[0].classname.endsWith('IT');
       const file = (name) => readFileSync(join(config.INPUT_OUTPUT_DIR, `${name}-${index}.txt`), 'utf8');

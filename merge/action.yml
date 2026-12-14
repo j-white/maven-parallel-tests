@@ -73,6 +73,7 @@ runs:
 
     - name: Validate coverage and aggregate JUnit results
       id: merge
+      if: ${{ !cancelled() }}
       shell: bash
       env:
         INPUT_MANIFEST: ${{ runner.temp }}/parallel-test-shards/manifest.json

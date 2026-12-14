@@ -2,16 +2,24 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { SaxesParser } from 'saxes';
 
-export function* walk(dir) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+export function* walk(dir, issues) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    if (!issues) throw error;
+    issues.push(`Cannot list files in ${dir}: ${error.message}`);
+    return;
+  }
+  for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) yield* walk(path);
+    if (entry.isDirectory()) yield* walk(path, issues);
     else if (entry.isFile()) yield path;
   }
 }
 
-export function* reportFiles(dir) {
-  for (const path of walk(dir)) {
+export function* reportFiles(dir, issues) {
+  for (const path of walk(dir, issues)) {
     if (/(?:^|[/\\])TEST-[^/\\]*\.xml$/.test(path)) yield path;
   }
 }
@@ -68,13 +76,14 @@ function countCases(suite) {
   return counts;
 }
 
-// Only retain suite and case metadata. A Maven report can contain megabytes
-// of log output, JVM properties and failure traces.
+// Keep suite and case metadata and the discovery classpath. A Maven report
+// can contain megabytes of log output, JVM properties and failure traces.
 export function parseReport(xml) {
   const suites = [];
   const stack = [];
   let suite;
   let test;
+  let testClasspath;
   const parser = new SaxesParser();
   parser.on('doctype', () => { throw new Error('DOCTYPE is not supported in JUnit reports'); });
   parser.on('opentag', ({ name, attributes }) => {
@@ -89,8 +98,12 @@ export function parseReport(xml) {
       }
       suite = { name: attributes.name, time: Number(attributes.time), attributes, cases: [] };
       suites.push(suite);
+    } else if (name === 'property' && parent === 'properties' && attributes.name === 'surefire.test.class.path') {
+      testClasspath = attributes.value;
     } else if (name === 'testcase') {
-      if (parent !== 'testsuite' || !attributes.name) throw new Error('Invalid JUnit testcase');
+      if (parent !== 'testsuite' || attributes.name === undefined || (!attributes.name && !attributes.classname)) {
+        throw new Error('Invalid JUnit testcase');
+      }
       test = {
         classname: attributes.classname ?? suite.name,
         name: attributes.name,
@@ -102,7 +115,15 @@ export function parseReport(xml) {
       test.outcome = name === 'skipped' ? name : name + 's';
     }
   });
-  parser.on('closetag', () => stack.pop());
+  parser.on('closetag', () => {
+    if (stack.pop() !== 'testcase') return;
+    // Surefire can emit one unnamed skip per disabled nested container.
+    // Its outcome is only known after processing the testcase's children.
+    const nestedSkip = test.name === '' && test.outcome === 'skipped' && /^[^$\s]+\$\S+$/.test(test.classname);
+    if (!test.classname.trim() || (!test.name.trim() && !nestedSkip)) {
+      throw new Error(`Invalid JUnit testcase in ${suite.name}`);
+    }
+  });
   parser.write(xml).close();
   if (!suites.length) throw new Error('No JUnit testsuites found');
 
@@ -113,17 +134,18 @@ export function parseReport(xml) {
     if (validTime(entry.time)) durations[owner] = (durations[owner] ?? 0) + entry.time;
     addCounters(counters, countCases(entry));
   }
-  return { suites, durations, counters };
+  return { suites, durations, counters, testClasspath };
 }
 
-export function aggregateReports(reportsDir) {
+export function collectReports(reportsDir) {
+  const issues = [];
   const durations = Object.create(null);
   const counters = emptyCounters();
   const suites = [];
   let files = 0;
   if (existsSync(reportsDir)) {
     const decoder = new TextDecoder('utf-8', { fatal: true });
-    for (const path of reportFiles(reportsDir)) {
+    for (const path of reportFiles(reportsDir, issues)) {
       try {
         const parsed = parseReport(decoder.decode(readFileSync(path)));
         addCounters(counters, parsed.counters);
@@ -133,9 +155,15 @@ export function aggregateReports(reportsDir) {
         for (const suite of parsed.suites) suites.push({ ...suite, path });
         files++;
       } catch (error) {
-        throw new Error(`Unreadable JUnit report ${path}: ${error.message}`);
+        issues.push(`Unreadable JUnit report ${path}: ${error.message}`);
       }
     }
   }
-  return { durations, counters, files, suites };
+  return { durations, counters, files, suites, issues };
+}
+
+export function aggregateReports(reportsDir) {
+  const { issues, ...result } = collectReports(reportsDir);
+  if (issues.length) throw new Error(issues.join('\n'));
+  return result;
 }

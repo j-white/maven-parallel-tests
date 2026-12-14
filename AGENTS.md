@@ -8,9 +8,9 @@ gotchas a code-modifying agent needs to stay correct.
 
 A trio of GitHub **composite actions** (`setup/`, `execute/`, `merge/`) that
 fan out a Maven test suite across N runners by Longest Processing Time first
-(LPT) scheduling over historical JUnit timings. The actions are pure shell +
-Node 20 — there is **no build step**, no TypeScript, no bundler. The
-`scripts/*.js` files you read are the scripts that run on the runner.
+(LPT) scheduling over historical JUnit timings. The actions use shell and
+Node 20. A JDK source-file probe checks JUnit discovery on the Maven
+runner when candidates lack reports. There is **no build step** or bundler.
 
 ## Layout
 
@@ -20,7 +20,11 @@ Node 20 — there is **no build step**, no TypeScript, no bundler. The
 | `execute/action.yml`          | Composite action — downloads shards, invokes Maven with `-D*.includesFile`.            |
 | `merge/action.yml`            | Composite action — downloads results, runs `scripts/merge.js`, saves timings cache.    |
 | `scripts/split.js`            | Test discovery + LPT bin-packing. Exports its internals for unit testing.              |
-| `scripts/merge.js`            | JUnit aggregation + `durations.json` writer. Same export-for-testing pattern.          |
+| `scripts/discover.js` and `execute/Discover.java` | Check unreported candidates against a known test using the project's JUnit Platform launcher. |
+| `scripts/junit.js`            | Parse JUnit XML and collect readable reports plus diagnostics.                        |
+| `scripts/validation.js`       | Validate assignments, execution records, coverage and optional serial evidence.       |
+| `scripts/compare.js`          | Compare test identities, outcomes and multiplicity. Measure speedup.                  |
+| `scripts/merge.js`            | Publish summaries and write `durations.json` for successful runs.                      |
 | `scripts/capture-fixtures.js` | One-off helper to refresh `fixtures/junit-reports/` from a real Maven checkout.        |
 | `tests/`                      | Vitest unit + integration tests against `scripts/*.js`.                                |
 | `fixtures/junit-reports/`     | Real (stripped) Surefire 3.x XMLs + 2 synthetic fixtures for failure/skip paths.       |
@@ -48,13 +52,12 @@ npm run test:watch      # vitest in watch mode for iterative dev
 
 ### Test layers, and when each one matters
 
-1. **Unit tests** — [`tests/split.test.js`](tests/split.test.js) and
-   [`tests/merge.test.js`](tests/merge.test.js). Cover `globToRegex`,
-   `discoverTests`, `reconcile`, `binPack`, XML parsing, the mean-duration
-   drift heuristic, orphan discard, and CLI entrypoints. Any edit to
-   `scripts/*.js` requires these to stay green.
+1. **Unit tests** — [`tests/`](tests/) separates splitting, discovery,
+   JUnit parsing, execution, comparison, and merge validation. Run the
+   whole suite for changes to `scripts/*.js`.
 2. **Fixture-based integration** — `fixtures/junit-reports/` is the source
-   of truth for "real-world Surefire XML shapes". Don't write hand-rolled
+   of truth for Surefire XML shapes. Put focused regression reports,
+   including invalid XML, in `fixtures/validation/`. Don't write hand-rolled
    XML strings inline in tests when a fixture would do; add a new
    fixture if you need a new edge case. Regenerate the realistic
    fixtures with `npm run capture-fixtures -- <path/to/surefire-reports>`
@@ -64,7 +67,7 @@ npm run test:watch      # vitest in watch mode for iterative dev
    wires all three composite actions against `fixtures/sample-maven/`
    and asserts:
    - `matrix-json` equals `[0,1,2]` for `split-total: 3`
-   - `total-tests` equals `6` (one per test class in the sample)
+   - `total-tests` equals `7` (six test classes and one filename-matched helper)
    - Each shard emits ≥1 `TEST-*.xml`
    - The merged aggregate reports `total = passed = 11`, `failed = errors = 0`
    If you change action inputs/outputs or shard semantics, update these

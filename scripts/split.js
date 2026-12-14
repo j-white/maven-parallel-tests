@@ -2,7 +2,7 @@
 /**
  * Timing-based test splitter for Maven projects (Surefire/Failsafe).
  *
- * Discovers test classes under configured source directories, reconciles them
+ * Discovers candidates under configured source directories, reconciles them
  * against historical JUnit XML timings restored from the GitHub Actions cache,
  * and partitions them across N shards using longest processing time first (LPT).
  *
@@ -100,7 +100,8 @@ export function isAbstractTest(source, simpleName) {
 }
 
 /**
- * Discover test classes under each source directory matching any glob pattern.
+ * Discover candidate classes matching any glob pattern. A source filename
+ * alone cannot establish whether JUnit will execute the class.
  *
  * @param {string} workingDirectory absolute path to the Maven project root
  * @param {string[]} testSourceDirs paths relative to workingDirectory
@@ -355,11 +356,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const summaryMd = [
       `### Parallel test split (${splitTotal} shards)`,
       '',
-      `- Discovered: **${discovered.length}** test classes`,
+      `- Matched **${discovered.length}** candidate classes`,
       `- Historical entries used: **${summary.historicalEntries}**`,
-      `- New tests (assigned mean duration): **${summary.newTests}**`,
+      `- Assigned the mean duration to **${summary.newTests}** candidates without timings`,
       '',
-      '| Shard | Tests | Estimated duration |',
+      '| Shard | Candidates | Estimated duration |',
       '|------:|------:|-------------------:|',
       rows,
       '',

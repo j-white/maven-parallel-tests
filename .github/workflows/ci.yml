@@ -72,7 +72,7 @@ jobs:
 
       - name: Check runtime without npm ci
         run: |
-          node --input-type=module -e "import './scripts/split.js'; import './scripts/merge.js';"
+          node --input-type=module -e "import './scripts/split.js'; import './scripts/discover.js'; import './scripts/merge.js';"
           shellcheck execute/run.sh
 
       - name: Validate action metadata

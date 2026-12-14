@@ -1,19 +1,18 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, copyFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  parseReport,
   validateResults,
   validateManifest,
-  aggregateReports,
   mergeDurations,
   loadPreviousDurations,
   writeDurations,
   main,
 } from '../scripts/merge.js';
 
-const REPO_ROOT = new URL('..', import.meta.url).pathname;
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIXTURE_REPORTS = join(REPO_ROOT, 'fixtures/junit-reports');
 
 let tmp;
@@ -22,79 +21,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
-});
-
-describe('parseReport', () => {
-  it('extracts duration and counters from suite-level attributes', () => {
-    const xml = `<testsuite name="a.B" time="1.25" tests="4" failures="1" errors="1" skipped="1"/>`;
-    const r = parseReport(xml);
-    expect(r.durations).toEqual({ 'a.B': 1.25 });
-    expect(r.counters).toEqual({ tests: 4, failures: 1, errors: 1, skipped: 1 });
-  });
-
-  it('falls back to walking testcases when suite attrs missing', () => {
-    const xml = `<testsuite name="a.B" time="3">
-      <testcase name="ok" classname="a.B" time="1"/>
-      <testcase name="bad" classname="a.B" time="1"><failure message="x"/></testcase>
-      <testcase name="boom" classname="a.B" time="0.5"><error message="x"/></testcase>
-      <testcase name="skip" classname="a.B" time="0.5"><skipped/></testcase>
-    </testsuite>`;
-    const r = parseReport(xml);
-    expect(r.counters.tests).toBe(4);
-    expect(r.counters.failures).toBe(1);
-    expect(r.counters.errors).toBe(1);
-    expect(r.counters.skipped).toBe(1);
-  });
-
-  it('rejects malformed XML', () => {
-    expect(() => parseReport('<<<')).toThrow();
-  });
-
-  it('parses the failing-test fixture with correct counters', () => {
-    const xml = readFileSync(join(FIXTURE_REPORTS, 'TEST-org.example.FailingTest.xml'), 'utf8');
-    const r = parseReport(xml);
-    expect(r.counters).toEqual({ tests: 3, failures: 1, errors: 1, skipped: 0 });
-    expect(r.durations['org.example.FailingTest']).toBeCloseTo(2.103, 3);
-  });
-
-  it('parses the skipped-test fixture', () => {
-    const xml = readFileSync(join(FIXTURE_REPORTS, 'TEST-org.example.SkippedTest.xml'), 'utf8');
-    const r = parseReport(xml);
-    expect(r.counters).toEqual({ tests: 2, failures: 0, errors: 0, skipped: 2 });
-  });
-});
-
-describe('aggregateReports', () => {
-  it('walks every TEST-*.xml under the directory tree', () => {
-    const r = aggregateReports(FIXTURE_REPORTS);
-    expect(r.files).toBeGreaterThanOrEqual(10);
-    expect(r.counters.tests).toBeGreaterThanOrEqual(r.files);
-    expect(Object.keys(r.durations).length).toBe(r.files);
-  });
-
-  it('merges sharded subdirectories (as emitted by download-artifact merge-multiple)', () => {
-    mkdirSync(join(tmp, 'shard-0'), { recursive: true });
-    mkdirSync(join(tmp, 'shard-1'), { recursive: true });
-    writeFileSync(
-      join(tmp, 'shard-0', 'TEST-a.A.xml'),
-      `<testsuite name="a.A" time="1" tests="1" failures="0" errors="0" skipped="0"/>`,
-    );
-    writeFileSync(
-      join(tmp, 'shard-1', 'TEST-a.B.xml'),
-      `<testsuite name="a.B" time="2" tests="2" failures="1" errors="0" skipped="0"/>`,
-    );
-    const r = aggregateReports(tmp);
-    expect(r.files).toBe(2);
-    expect(r.durations).toEqual({ 'a.A': 1, 'a.B': 2 });
-    expect(r.counters.tests).toBe(3);
-    expect(r.counters.failures).toBe(1);
-  });
-
-  it('returns empty result when dir does not exist', () => {
-    const r = aggregateReports(join(tmp, 'nope'));
-    expect(r.files).toBe(0);
-    expect(r.counters.tests).toBe(0);
-  });
 });
 
 describe('mergeDurations', () => {
@@ -153,6 +79,7 @@ describe('writeDurations', () => {
 const validation = join(REPO_ROOT, 'fixtures/validation');
 const alpha = 'org.acme.AlphaTest';
 const beta = 'org.acme.BetaTest';
+const helper = 'org.acme.TestClientFactory';
 
 function createRun(groups = [[alpha], [beta]]) {
   const reports = join(tmp, 'reports');
@@ -191,7 +118,17 @@ function createRun(groups = [[alpha], [beta]]) {
     return main([`--manifest=${manifestFile}`, `--reports-dir=${reports}`, `--durations-output=${output}`],
       { GITHUB_OUTPUT: github, GITHUB_STEP_SUMMARY: summary, ...env });
   }
-  return { run, reports, manifest, output, github, summary, report, shard };
+  function addCandidate(classname, index = 0, provider = 'surefire') {
+    const bucket = manifest.buckets[index];
+    bucket.tests.push({ classname, isNew: true, duration: 1, provider });
+    bucket.testCount++;
+    bucket.totalDuration++;
+    manifest.totalTests++;
+  }
+  function discovery(evidence, index = 0) {
+    writeFileSync(join(shard(index), 'discovery.json'), JSON.stringify(evidence));
+  }
+  return { run, reports, manifest, output, github, summary, report, shard, addCandidate, discovery };
 }
 
 describe('manifest and execution validation', () => {
@@ -254,6 +191,36 @@ describe('manifest and execution validation', () => {
     await expect(run()).rejects.toThrow(/missing test classes: org.acme.AlphaTest/);
   });
 
+  it('counts all four disabled nested cases as coverage for the assigned outer class', async () => {
+    const ctx = createRun([['org.acme.DisabledTest']]);
+    expect(await ctx.run()).toMatchObject({ total: 4, skipped: 4, passed: 0, success: true });
+  });
+
+  it('requires evidence before excluding a filename match, even for Test* helpers', async () => {
+    const ctx = createRun();
+    ctx.addCandidate(helper);
+    await expect(ctx.run()).rejects.toThrow(helper);
+    ctx.discovery({ [helper]: false });
+    expect(await ctx.run()).toMatchObject({ success: true, total: 3 });
+    expect(loadPreviousDurations(ctx.output)).toEqual({ [alpha]: 0.077, [beta]: 0.327 });
+    expect(readFileSync(ctx.summary, 'utf8')).toContain(`\`${helper}\` (JUnit Platform)`);
+  });
+
+  it.each([{ [beta]: false }, { [helper]: 'false' }, [], null])('rejects invalid or foreign evidence %j', async (evidence) => {
+    const ctx = createRun();
+    ctx.addCandidate(helper);
+    ctx.discovery(evidence);
+    await expect(ctx.run()).rejects.toThrow(/Invalid discovery evidence/);
+    expect(loadPreviousDurations(ctx.output)).toEqual({});
+  });
+
+  it('never exempts an empty shard or a suite without test cases', async () => {
+    const ctx = createRun();
+    copyFileSync(join(validation, 'TEST-empty.xml'), ctx.report(0, alpha));
+    ctx.discovery({ [alpha]: false });
+    await expect(ctx.run()).rejects.toThrow(/no test results.*missing test classes: org.acme.AlphaTest/s);
+  });
+
   it.each([
     ['artifact', ({ shard }) => rmSync(shard(1), { recursive: true }), /Missing results artifact/],
     ['empty shard', ({ report }) => rmSync(report(1, beta)), /no test results/],
@@ -291,18 +258,20 @@ describe('manifest and execution validation', () => {
 });
 
 describe('optional serial baseline', () => {
-  function createBaseline(ctx) {
+  function createBaseline(classes = [alpha, beta]) {
     const dir = join(tmp, 'baseline-serial');
     mkdirSync(dir);
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ index: 'serial', exitCode: 0, elapsedMs: 2500 }));
-    copyFileSync(ctx.report(0, alpha), join(dir, 'TEST-alpha.xml'));
-    copyFileSync(ctx.report(1, beta), join(dir, 'TEST-beta.xml'));
+    for (const name of classes) {
+      const file = `TEST-${name}.xml`;
+      copyFileSync(join(validation, file), join(dir, file));
+    }
     return dir;
   }
 
   it('checks parity before saving history and counts only shard results', async () => {
     const ctx = createRun();
-    const result = await ctx.run({ INPUT_SERIAL_DIR: createBaseline(ctx) });
+    const result = await ctx.run({ INPUT_SERIAL_DIR: createBaseline() });
     expect(result).toMatchObject({ total: 3, passed: 3, files: 2, speedup: 2.5, success: true });
     expect(readFileSync(ctx.github, 'utf8')).toContain('speedup=2.5');
     const summary = readFileSync(ctx.summary, 'utf8');
@@ -312,16 +281,84 @@ describe('optional serial baseline', () => {
     expect(loadPreviousDurations(ctx.output)).toEqual({ [alpha]: 0.077, [beta]: 0.327 });
   });
 
+  it('uses a clean serial run to identify unmatched helpers without discovery support', async () => {
+    const ctx = createRun();
+    ctx.addCandidate(helper);
+    const result = await ctx.run({ INPUT_SERIAL_DIR: createBaseline() });
+    expect(result).toMatchObject({ total: 3, success: true });
+    expect(readFileSync(ctx.summary, 'utf8')).toContain(`\`${helper}\` (serial baseline)`);
+    expect(loadPreviousDurations(ctx.output)).toEqual({ [alpha]: 0.077, [beta]: 0.327 });
+  });
+
+  it('requires a discovered class even when it is missing from both runs', async () => {
+    const ctx = createRun();
+    ctx.addCandidate(helper);
+    ctx.discovery({ [helper]: true });
+    await expect(ctx.run({ INPUT_SERIAL_DIR: createBaseline() })).rejects.toThrow(helper);
+  });
+
+  it('validates the serial suite owner even when the case identities match', async () => {
+    const ctx = createRun();
+    const dir = createBaseline([alpha]);
+    copyFileSync(join(validation, 'TEST-wrong-class.xml'), join(dir, 'TEST-org.acme.BetaTest.xml'));
+    await expect(ctx.run({ INPUT_SERIAL_DIR: dir })).rejects.toThrow(/Unexpected test case org.acme.BetaTest/);
+  });
+
+  it('never uses a Surefire-only baseline to excuse missing Failsafe reports', async () => {
+    const ctx = createRun();
+    ctx.addCandidate('org.acme.ExampleIT', 0, 'failsafe');
+    await expect(ctx.run({ INPUT_SERIAL_DIR: createBaseline() })).rejects.toThrow('missing test classes: org.acme.ExampleIT');
+  });
+
+  it('keeps missing candidates fatal if the baseline did not complete successfully', async () => {
+    const ctx = createRun();
+    ctx.addCandidate(helper);
+    const dir = createBaseline();
+    writeFileSync(join(dir, 'execution.json'), JSON.stringify({ index: 'serial', exitCode: 1, elapsedMs: 900 }));
+    await expect(ctx.run({ INPUT_SERIAL_DIR: dir })).rejects.toThrow(helper);
+  });
+
+  it('does not let negative discovery override actual serial cases', async () => {
+    const ctx = createRun([[alpha, 'org.acme.DisabledTest'], [beta]]);
+    const dir = createBaseline([alpha, beta, 'org.acme.DisabledTest']);
+    rmSync(ctx.report(0, alpha));
+    ctx.discovery({ [alpha]: false });
+    await expect(ctx.run({ INPUT_SERIAL_DIR: dir })).rejects.toThrow(/missing test classes: org.acme.AlphaTest.*Missing on shards/s);
+  });
+
+  it('reports independent problems in both runs together and leaves timing history untouched', async () => {
+    const ctx = createRun([[alpha, 'org.example.FailingTest'], [beta]]);
+    const dir = createBaseline();
+    ctx.addCandidate(helper);
+    rmSync(join(ctx.shard(0), 'execution.json'));
+    writeFileSync(join(ctx.shard(1), 'execution.json'), JSON.stringify({ index: 1, elapsedMs: 20, exitCode: 2 }));
+    copyFileSync(join(validation, 'TEST-truncated.xml'), ctx.report(0, alpha));
+    copyFileSync(join(validation, 'TEST-partial.xml'), ctx.report(1, beta));
+    copyFileSync(join(validation, 'TEST-empty-passed.xml'), join(dir, 'TEST-invalid.xml'));
+    writeFileSync(ctx.output, 'unchanged');
+    const error = await ctx.run({ INPUT_SERIAL_DIR: dir }).catch((error) => error);
+    const summary = readFileSync(ctx.summary, 'utf8');
+    for (const issue of [
+      'completion record', 'Maven failed on shard 1', 'TEST-org.acme.AlphaTest.xml', 'TEST-org.acme.BetaTest.xml',
+      'Invalid JUnit testcase', 'TEST-invalid.xml', helper, 'Missing on shards', 'Extra on shards',
+      'FailingTest#failsAssertion', 'FailingTest#throwsException',
+    ]) {
+      expect(error.message).toContain(issue);
+      expect(summary).toContain(issue);
+    }
+    expect(readFileSync(ctx.output, 'utf8')).toBe('unchanged');
+  });
+
   it.each([
-    ['missing case', (dir) => rmSync(join(dir, 'TEST-beta.xml')), /Extra on shards/],
-    ['extra case', (dir) => copyFileSync(join(dir, 'TEST-beta.xml'), join(dir, 'TEST-copy.xml')), /Missing on shards/],
+    ['missing case', (dir) => rmSync(join(dir, 'TEST-org.acme.BetaTest.xml')), /Extra on shards/],
+    ['extra case', (dir) => copyFileSync(join(dir, 'TEST-org.acme.BetaTest.xml'), join(dir, 'TEST-copy.xml')), /Missing on shards/],
     ['interruption', (dir) => rmSync(join(dir, 'execution.json')), /completion record/],
     ['Maven failure', (dir) => writeFileSync(join(dir, 'execution.json'),
       JSON.stringify({ index: 'serial', exitCode: 1, elapsedMs: 2500 })), /Serial Maven run failed/],
     ['invalid XML', (dir) => copyFileSync(join(validation, 'TEST-truncated.xml'), join(dir, 'TEST-bad.xml')), /Unreadable/],
   ])('rejects %s without changing the timing cache', async (_, change, message) => {
     const ctx = createRun();
-    const dir = createBaseline(ctx);
+    const dir = createBaseline();
     change(dir);
     writeFileSync(ctx.output, 'unchanged');
     await expect(ctx.run({ INPUT_SERIAL_DIR: dir, INPUT_FAIL_ON_FAILURE: 'false' })).rejects.toThrow(message);

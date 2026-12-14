@@ -69,8 +69,8 @@ jobs:
             exit 1
           fi
           echo "total-tests=${{ steps.split.outputs.total-tests }}"
-          if [[ "${{ steps.split.outputs.total-tests }}" != "6" ]]; then
-            echo "total-tests should be 6 (one per test class); got ${{ steps.split.outputs.total-tests }}" >&2
+          if [[ "${{ steps.split.outputs.total-tests }}" != "7" ]]; then
+            echo "Expected 7 candidates (6 test classes and a helper), got ${{ steps.split.outputs.total-tests }}" >&2
             exit 1
           fi
 
@@ -156,3 +156,10 @@ jobs:
             echo "Sample tests should never fail (failed=$FAILED errors=$ERRORS)" >&2
             exit 1
           fi
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const { durations } = JSON.parse(readFileSync('test-durations/durations.json', 'utf8'));
+          assert.ok(durations['org.acme.BetaTest'] > 0);
+          assert.equal(Object.hasOwn(durations, 'org.acme.TestClientFactory'), false);
+          JS

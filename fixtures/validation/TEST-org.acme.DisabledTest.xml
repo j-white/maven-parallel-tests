@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="org.acme.DisabledTest" time="0.001" tests="4" errors="0" skipped="4" failures="0">
+    <testcase name="" classname="org.acme.DisabledTest$Delivery" time="0.0">
+        <skipped message="class org.acme.DisabledTest is @Disabled"/>
+    </testcase>
+    <testcase name="" classname="org.acme.DisabledTest$StateTransitions" time="0.0">
+        <skipped message="class org.acme.DisabledTest is @Disabled"/>
+    </testcase>
+    <testcase name="" classname="org.acme.DisabledTest$Cancellation" time="0.0">
+        <skipped message="class org.acme.DisabledTest is @Disabled"/>
+    </testcase>
+    <testcase name="" classname="org.acme.DisabledTest$Retry" time="0.0">
+        <skipped message="class org.acme.DisabledTest is @Disabled"/>
+    </testcase>
+</testsuite>

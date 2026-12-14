@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
-import { compareCases, measureSpeedup } from '../scripts/compare.js';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { compareCases, compareDirectories, measureSpeedup } from '../scripts/compare.js';
 
 const first = { classname: 'ExampleIT$Inputs', name: 'value[1]', outcome: 'passed' };
 const second = { ...first, name: 'value[2]', outcome: 'skipped' };
@@ -20,6 +23,26 @@ it.each([
 
 it('requires actual serial results', () => {
   expect(() => compareCases([], [])).toThrow(/no test cases/);
+});
+
+it('lists every discrepancy beyond the first ten', () => {
+  const cases = Array.from({ length: 15 }, (_, i) => ({ ...first, name: `case-${i}` }));
+  expect(() => compareCases(cases, [])).toThrow(/case-0.*case-14/s);
+});
+
+it('compares valid XML and reports bad files on both sides of standalone comparison', ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'compare-test-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const serial = join(dir, 'serial');
+  const shards = join(dir, 'shards');
+  for (const folder of [serial, shards]) {
+    mkdirSync(folder);
+    copyFileSync(new URL('../fixtures/validation/TEST-org.acme.DisabledTest.xml', import.meta.url), join(folder, 'TEST-valid.xml'));
+  }
+  expect(compareDirectories(serial, shards)).toBe(4);
+  copyFileSync(new URL('../fixtures/validation/TEST-truncated.xml', import.meta.url), join(serial, 'TEST-invalid.xml'));
+  copyFileSync(new URL('../fixtures/validation/TEST-counter-only.xml', import.meta.url), join(shards, 'TEST-counts.xml'));
+  expect(() => compareDirectories(serial, shards)).toThrow(/TEST-invalid.xml.*Incomplete test cases.*shards/s);
 });
 
 it('accounts for staggered starts, including runs slower than serial', () => {

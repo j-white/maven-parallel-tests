@@ -1,0 +1,6 @@
+<testsuite name="org.acme.ControlTest" tests="1">
+    <properties>
+        <property name="surefire.test.class.path" value="target/test-classes:junit-platform-launcher-1.10.3.jar"/>
+    </properties>
+    <testcase name="control" classname="org.acme.ControlTest"/>
+</testsuite>

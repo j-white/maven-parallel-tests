@@ -1,0 +1,3 @@
+<testsuite name="org.acme.DisabledTest" tests="1">
+    <testcase name="" classname="org.acme.DisabledTest$Nested"><error/></testcase>
+</testsuite>

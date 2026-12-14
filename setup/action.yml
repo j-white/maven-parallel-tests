@@ -41,10 +41,10 @@ outputs:
     description: 'Name of the shard artifact.'
     value: ${{ inputs.shards-artifact-name }}
   total-tests:
-    description: 'Number of discovered test classes.'
+    description: 'Number of candidate classes matching the source patterns.'
     value: ${{ steps.split.outputs.total-tests }}
   new-tests:
-    description: 'Number of classes without historical timings.'
+    description: 'Number of candidate classes without historical timings.'
     value: ${{ steps.split.outputs.new-tests }}
 
 runs:

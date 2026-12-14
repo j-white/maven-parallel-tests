@@ -60,4 +60,7 @@ if (( count == 0 )); then
   echo "Shard $SPLIT_INDEX produced no JUnit reports" >&2
   exit 1
 fi
+if [[ "$SPLIT_INDEX" != serial && "$status" == 0 && -f "$SHARDS_DIR/manifest.json" ]]; then
+  node "$(dirname "$0")/../scripts/discover.js" "$SHARDS_DIR/manifest.json" "$SPLIT_INDEX" "$RESULTS_DIR"
+fi
 exit "$status"
