@@ -1,0 +1,16 @@
+<testsuite name="org.acme.ExceptionTest" tests="2" errors="2">
+    <testcase name="connect" classname="org.acme.ExceptionTest$Client">
+        <error><![CDATA[java.util.concurrent.CompletionException: Client initialization failed
+    at java.base/java.util.concurrent.CompletableFuture.join(CompletableFuture.java:123)
+    at org.acme.ExceptionTest$Client.connect(ExceptionTest.java:47)
+Caused by: java.io.IOException: Connection failed
+    at org.acme.Client.connect(Client.java:36)
+Caused by: java.net.SocketTimeoutException: Read timed out
+    at org.acme.Transport.read(Transport.java:73)
+    ... 3 more
+]]></error>
+    </testcase>
+    <testcase name="empty" classname="org.acme.ExceptionTest">
+        <error type="java.lang.NullPointerException"/>
+    </testcase>
+</testsuite>

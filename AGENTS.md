@@ -24,6 +24,7 @@ runner when candidates lack reports. There is **no build step** or bundler.
 | `scripts/junit.js`            | Parse JUnit XML and collect readable reports plus diagnostics.                        |
 | `scripts/validation.js`       | Validate assignments, execution records, coverage and optional serial evidence.       |
 | `scripts/compare.js`          | Compare test identities, outcomes and multiplicity. Measure speedup.                  |
+| `scripts/summary.js`          | Render individual failures, validation diagnostics and totals for GitHub Actions.    |
 | `scripts/merge.js`            | Publish summaries and write `durations.json` for successful runs.                      |
 | `scripts/capture-fixtures.js` | One-off helper to refresh `fixtures/junit-reports/` from a real Maven checkout.        |
 | `tests/`                      | Vitest unit + integration tests against `scripts/*.js`.                                |

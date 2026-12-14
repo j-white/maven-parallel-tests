@@ -1,0 +1,12 @@
+<testsuite name="org.acme.AlphaTest" tests="2" failures="1" errors="1">
+    <testcase name="cheap" classname="org.acme.AlphaTest">
+        <failure type="java.lang.AssertionError"><![CDATA[Expected: <ready> & available
+     but: was <pending>
+    at org.junit.jupiter.api.Assertions.fail(Assertions.java:1)
+    at org.acme.AlphaTest.cheap(AlphaTest.java:19)
+]]></failure>
+    </testcase>
+    <testcase name="cheaper" classname="org.acme.AlphaTest">
+        <error message="bad &lt;/td&gt; | &lt;script&gt; &amp; input&#10;try again" type="java.lang.IllegalArgumentException">unused exception body</error>
+    </testcase>
+</testsuite>

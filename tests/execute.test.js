@@ -28,7 +28,7 @@ beforeEach(() => {
 printf '%s\\n' "$@" > args
 if [[ "$REPORT" == yes ]]; then
   mkdir -p target/surefire-reports
-  cp "$FIXTURE" target/surefire-reports/TEST-org.acme.AlphaTest.xml
+  cp "$FIXTURE" target/surefire-reports/
 fi
 exit "$STATUS"
 `, { mode: 0o755 });
@@ -66,6 +66,17 @@ it('retains results and the Maven exit code even on failure', () => {
   const status = JSON.parse(readFileSync(join(env.RESULTS_DIR, 'execution.json')));
   expect(status).toMatchObject({ index: 0, exitCode: 17 });
   expect(existsSync(join(env.RESULTS_DIR, 'surefire-reports/TEST-org.acme.AlphaTest.xml'))).toBe(true);
+});
+
+it('still identifies helpers when another test fails without masking the Maven exit code', () => {
+  const tests = ['org.acme.ControlTest', 'org.acme.TestClientFactory'].map((classname) => ({ classname, provider: 'surefire' }));
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ buckets: [{ tests }] }));
+  writeFileSync(join(dir, 'java'), `#!/usr/bin/env bash
+printf 'org.acme.ControlTest\\ttrue\\norg.acme.TestClientFactory\\tfalse\\n'
+`, { mode: 0o755 });
+  const result = execute({ STATUS: '17', FIXTURE: resolve('fixtures/validation/TEST-org.acme.ControlTest.xml') });
+  expect(result.status).toBe(17);
+  expect(JSON.parse(readFileSync(join(env.RESULTS_DIR, 'discovery.json')))).toEqual({ 'org.acme.TestClientFactory': false });
 });
 
 it('stops before Maven on empty includes or mismatched Failsafe setup', () => {

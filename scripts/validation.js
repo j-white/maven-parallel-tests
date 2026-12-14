@@ -59,9 +59,15 @@ function readRun(dir, index) {
   } catch (error) {
     result.issues.push(`${label} has no valid Maven completion record: ${error.message}`);
   }
+  result.failures = [];
   for (const suite of result.suites) {
     if (Number(suite.attributes.tests) > 0 && !suite.cases.length) {
       result.issues.push(`Missing test cases in ${suite.path}`);
+    }
+    for (const test of suite.cases) {
+      if (test.outcome === 'failures' || test.outcome === 'errors') {
+        result.failures.push({ ...test, run: label, kind: test.outcome === 'errors' ? 'Error' : 'Failure' });
+      }
     }
   }
   return result;
@@ -139,7 +145,7 @@ function compareBaseline(dir, cases, shards, assignments) {
   } catch (error) {
     issues.push(error.message);
   }
-  return { reported, providers, issues, comparison };
+  return { reported, providers, issues, comparison, failures: serial.failures };
 }
 
 function exclusionReason({ classname, provider, reported, found }, serial) {
@@ -154,9 +160,22 @@ export function mavenFailures(shards) {
     .map((s) => `Maven failed on shard ${s.index} with exit code ${s.exitCode}`);
 }
 
-export function testFailures(cases) {
-  return cases.filter((t) => t.outcome === 'failures' || t.outcome === 'errors')
-    .map((t) => `${t.outcome === 'errors' ? 'Error' : 'Failure'} in ${t.classname}#${t.name}`);
+export function failureLines(failures) {
+  return failures.map((t) => `${t.run} - ${t.kind} in ${t.classname}#${t.name}`);
+}
+
+// Preserve readable failures even when another artifact invalidates the run.
+export class ValidationError extends Error {
+  constructor({ failures, issues, serialIssues, mavenErrors }) {
+    super([
+      ...failureLines(failures), ...mavenErrors, ...issues,
+      ...(serialIssues.length ? ['Serial comparison failed.', ...serialIssues] : []),
+    ].join('\n'));
+    this.failures = failures;
+    this.issues = issues;
+    this.serialIssues = serialIssues;
+    this.mavenErrors = mavenErrors;
+  }
 }
 
 export function validateResults(manifest, reportsDir, serialDir) {
@@ -168,6 +187,7 @@ export function validateResults(manifest, reportsDir, serialDir) {
   const seen = { suites: new Set(), cases: new Map() };
   const shards = [];
   const cases = [];
+  const failures = [];
   const unresolved = [];
   let files = 0;
   for (const bucket of manifest.buckets) {
@@ -179,6 +199,7 @@ export function validateResults(manifest, reportsDir, serialDir) {
     }
     const run = readRun(dir, index);
     issues.push(...run.issues);
+    failures.push(...run.failures);
     if (!run.counters.tests) issues.push(`Shard ${index} has no test results`);
     const { covered, reported } = checkSuites(run.suites, index, assignments, seen, issues);
     const discovery = readDiscovery(dir, bucket, issues);
@@ -204,10 +225,9 @@ export function validateResults(manifest, reportsDir, serialDir) {
     if (reason) excluded.set(candidate.classname, reason);
     else issues.push(`Shard ${candidate.index} missing test classes: ${candidate.classname}`);
   }
-  if (serial?.issues.length) issues.push('Serial comparison failed.', ...serial.issues);
-  if (issues.length) {
-    issues.push(...mavenFailures(shards), ...testFailures(cases));
-    throw new Error(issues.join('\n'));
+  if (serial) failures.push(...serial.failures);
+  if (issues.length || serial?.issues.length) {
+    throw new ValidationError({ failures, issues, serialIssues: serial?.issues ?? [], mavenErrors: mavenFailures(shards) });
   }
-  return { counters, durations, shards, files, cases, excluded, comparison: serial?.comparison };
+  return { counters, durations, shards, files, cases, failures, excluded, comparison: serial?.comparison };
 }

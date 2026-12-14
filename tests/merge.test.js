@@ -141,6 +141,7 @@ describe('manifest and execution validation', () => {
     expect(readFileSync(github, 'utf8')).toContain('passed=7');
     expect(readFileSync(summary, 'utf8')).toContain('Coverage validated');
     expect(readFileSync(summary, 'utf8')).toContain('Estimated test speedup');
+    expect(readFileSync(summary, 'utf8')).not.toContain('### Test failures');
     expect(loadPreviousDurations(output)).toMatchObject({ 'org.acme.OuterTest': 1, 'org.acme.ExampleIT': 0.078 });
     expect(Object.keys(loadPreviousDurations(output))).toHaveLength(4);
   });
@@ -255,6 +256,37 @@ describe('manifest and execution validation', () => {
     expect(readFileSync(github, 'utf8')).toContain('success=false');
     expect(loadPreviousDurations(output)).toEqual({});
   });
+
+  it.each(['true', 'false'])('puts actionable failures before counts with fail-on-failure=%s', async (fail) => {
+    const ctx = createRun([[alpha], ['org.example.FailingTest', 'org.acme.ExceptionTest']]);
+    const run = ctx.run({ INPUT_FAIL_ON_FAILURE: fail });
+    if (fail === 'true') await expect(run).rejects.toThrow('Tests failed or errored');
+    else await expect(run).resolves.toMatchObject({ success: false, failed: 1, errors: 3 });
+    const summary = readFileSync(ctx.summary, 'utf8');
+    const [failures, counts] = summary.split('### Aggregated test results');
+    expect(failures).toMatch(/^### Test failures/);
+    expect(failures).toContain('Shard 1');
+    expect(failures).toContain('org.example.FailingTest#failsAssertion');
+    expect(failures).toContain('FailingTest.java:42');
+    expect(failures).toContain('org.opentest4j.AssertionFailedError');
+    expect(failures).toContain('expected: &lt;true&gt; but was: &lt;false&gt;');
+    expect(failures).toContain('java.lang.RuntimeException');
+    expect(failures).toContain('boom');
+    expect(failures).toContain('java.util.concurrent.CompletionException');
+    expect(failures).toContain('java.net.SocketTimeoutException: Read timed out');
+    expect(failures).toContain('java.lang.NullPointerException');
+    expect(failures).not.toMatch(/CompletableFuture|Transport.java|#passes|Shard 0/);
+    expect(counts).toContain('1 failed · 3 errors');
+    expect(counts).not.toContain('AssertionFailedError');
+    expect(loadPreviousDurations(ctx.output)).toEqual({});
+  });
+
+  it('identifies the failed method even when JUnit provides no exception details', async () => {
+    const ctx = createRun();
+    copyFileSync(join(validation, 'TEST-hidden-failure.xml'), ctx.report(0, alpha));
+    await expect(ctx.run()).rejects.toThrow('Tests failed');
+    expect(readFileSync(ctx.summary, 'utf8')).toMatch(/AlphaTest#cheap.*No exception details/);
+  });
 });
 
 describe('optional serial baseline', () => {
@@ -279,6 +311,21 @@ describe('optional serial baseline', () => {
     expect(summary).toContain('2.50×');
     expect(summary).not.toContain('Estimated test speedup');
     expect(loadPreviousDurations(ctx.output)).toEqual({ [alpha]: 0.077, [beta]: 0.327 });
+  });
+
+  it('distinguishes serial-only failures from the parity diagnostics and escapes report content', async () => {
+    const ctx = createRun();
+    const dir = createBaseline();
+    copyFileSync(join(validation, 'TEST-assertions.xml'), join(dir, 'TEST-org.acme.AlphaTest.xml'));
+    await expect(ctx.run({ INPUT_SERIAL_DIR: dir })).rejects.toThrow('Serial comparison failed');
+    const [failures, differences] = readFileSync(ctx.summary, 'utf8').split('### Serial comparison failed');
+    expect(failures).toMatch(/^### Test failures/);
+    expect(failures).toContain('Serial baseline');
+    expect(failures).toContain('Expected: &lt;ready&gt; &amp; available<br>');
+    expect(failures).toContain('bad &lt;/td&gt; | &lt;script&gt; &amp; input<br>try again');
+    expect(failures).not.toMatch(/Shard 0|<script>|unused exception body|Missing on shards/);
+    expect(differences).toContain('Missing on shards');
+    expect(differences).not.toContain('IllegalArgumentException');
   });
 
   it('uses a clean serial run to identify unmatched helpers without discovery support', async () => {
@@ -338,6 +385,8 @@ describe('optional serial baseline', () => {
     writeFileSync(ctx.output, 'unchanged');
     const error = await ctx.run({ INPUT_SERIAL_DIR: dir }).catch((error) => error);
     const summary = readFileSync(ctx.summary, 'utf8');
+    expect(summary).toMatch(/^### Test failures.*AssertionFailedError.*### Test coverage validation failed.*### Serial comparison failed/s);
+    expect(summary.match(/FailingTest#failsAssertion/g)).toHaveLength(1);
     for (const issue of [
       'completion record', 'Maven failed on shard 1', 'TEST-org.acme.AlphaTest.xml', 'TEST-org.acme.BetaTest.xml',
       'Invalid JUnit testcase', 'TEST-invalid.xml', helper, 'Missing on shards', 'Extra on shards',

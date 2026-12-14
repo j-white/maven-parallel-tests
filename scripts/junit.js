@@ -76,6 +76,33 @@ function countCases(suite) {
   return counts;
 }
 
+function exceptionMessage(text) {
+  const message = text.split(/^[ \t]*(?:at \S+\(|Caused by:|Suppressed:|\.\.\. \d+ more)/m, 1)[0].trim();
+  return message.length > 1000 ? message.slice(0, 1000) + '…' : message;
+}
+
+// Surefire usually puts the message in an attribute and the stack in the
+// element body. Some reporters put both in the body, including CDATA.
+function failureDetails(test, { message, type, body }) {
+  const text = body.trim() || message?.trim() || '';
+  const exception = type?.trim() || /^((?:[\w$]+\.)*[\w$]*(?:Exception|Error|Throwable))(?=:|$)/m.exec(text)?.[1];
+  if (exception) test.type = exception.slice(0, 256);
+  let reason = exceptionMessage(message?.trim() || text);
+  if (exception && reason.startsWith(exception + ':')) reason = reason.slice(exception.length + 1).trim();
+  if (reason && reason !== exception) test.message = reason;
+
+  // Keep the deepest reported cause and the first frame in the test class.
+  const causes = text.split(/^[ \t]*Caused by:[ \t]*/m);
+  if (causes.length > 1) test.cause = exceptionMessage(causes.at(-1));
+  const frames = body.matchAll(/^[ \t]*at (?:[^\s/]+\/)?([^\s(]+)\.[^.(\s]+\(([^():\r\n]+:\d+)\)/gm);
+  for (const [, classname, location] of frames) {
+    if (outerClass(classname) === outerClass(test.classname)) {
+      test.location = location;
+      break;
+    }
+  }
+}
+
 // Keep suite and case metadata and the discovery classpath. A Maven report
 // can contain megabytes of log output, JVM properties and failure traces.
 export function parseReport(xml) {
@@ -83,6 +110,7 @@ export function parseReport(xml) {
   const stack = [];
   let suite;
   let test;
+  let failure;
   let testClasspath;
   const parser = new SaxesParser();
   parser.on('doctype', () => { throw new Error('DOCTYPE is not supported in JUnit reports'); });
@@ -113,10 +141,21 @@ export function parseReport(xml) {
     } else if (['failure', 'error', 'skipped'].includes(name)) {
       if (parent !== 'testcase' || test.outcome !== 'passed') throw new Error(`Invalid ${name} element`);
       test.outcome = name === 'skipped' ? name : name + 's';
+      if (name !== 'skipped') failure = { type: attributes.type, message: attributes.message, body: '' };
     }
   });
+  function captureFailure(text) {
+    if (failure) failure.body += text.slice(0, 16384 - failure.body.length);
+  }
+  parser.on('text', captureFailure);
+  parser.on('cdata', captureFailure);
   parser.on('closetag', () => {
-    if (stack.pop() !== 'testcase') return;
+    const tag = stack.pop();
+    if (tag === 'failure' || tag === 'error') {
+      failureDetails(test, failure);
+      failure = undefined;
+    }
+    if (tag !== 'testcase') return;
     // Surefire can emit one unnamed skip per disabled nested container.
     // Its outcome is only known after processing the testcase's children.
     const nestedSkip = test.name === '' && test.outcome === 'skipped' && /^[^$\s]+\$\S+$/.test(test.classname);

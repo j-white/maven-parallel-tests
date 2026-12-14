@@ -52,6 +52,32 @@ describe('parseReport', () => {
     const result = parseReport(xml);
     expect(result.counters).toEqual({ tests: 3, failures: 1, errors: 1, skipped: 0 });
     expect(result.durations['org.example.FailingTest']).toBeCloseTo(2.103, 3);
+    const [passed, failed, error] = result.suites[0].cases;
+    expect(passed).not.toHaveProperty('message');
+    expect(failed).toMatchObject({
+      type: 'org.opentest4j.AssertionFailedError',
+      message: 'expected: <true> but was: <false>',
+      location: 'FailingTest.java:42',
+    });
+    expect(error).toMatchObject({ type: 'java.lang.RuntimeException', message: 'boom', location: 'FailingTest.java:58' });
+  });
+
+  it('falls back to multiline CDATA and prefers an explicit message over the exception body', () => {
+    const [failed, error] = parse('assertions').suites[0].cases;
+    expect(failed.message).toBe('Expected: <ready> & available\n     but: was <pending>');
+    expect(failed.location).toBe('AlphaTest.java:19');
+    expect(error.message).toBe('bad </td> | <script> & input\ntry again');
+  });
+
+  it('finds the exception, nested test frame and deepest cause without retaining the trace', () => {
+    const [wrapped, empty] = parse('org.acme.ExceptionTest').suites[0].cases;
+    expect(wrapped).toEqual({
+      classname: 'org.acme.ExceptionTest$Client', name: 'connect', outcome: 'errors',
+      type: 'java.util.concurrent.CompletionException', message: 'Client initialization failed',
+      cause: 'java.net.SocketTimeoutException: Read timed out', location: 'ExceptionTest.java:47',
+    });
+    expect(empty.type).toBe('java.lang.NullPointerException');
+    expect(empty).not.toHaveProperty('message');
   });
 
   it('parses named skipped tests', () => {

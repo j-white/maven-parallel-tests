@@ -3,7 +3,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadDurationsFromJson, validTime } from './junit.js';
-import { mavenFailures, testFailures, validateResults } from './validation.js';
+import { summaryMarkdown, validationMarkdown } from './summary.js';
+import { failureLines, mavenFailures, validateResults } from './validation.js';
 
 export { aggregateReports, parseReport, loadDurationsFromJson as loadPreviousDurations } from './junit.js';
 export { validateManifest, validateResults } from './validation.js';
@@ -34,42 +35,6 @@ export function writeDurations(path, durations) {
   return payload;
 }
 
-function summaryMarkdown(summary, shards, tests, comparison, excluded) {
-  const total = shards.reduce((sum, shard) => sum + shard.actual, 0);
-  const slowest = Math.max(...shards.map((shard) => shard.actual));
-  const seconds = (ms) => (ms / 1000).toFixed(2) + 's';
-  const performance = [];
-  if (comparison) {
-    performance.push(
-      `Serial comparison passed for all **${summary.total}** test cases, including outcomes.`,
-      '',
-      `**Measured Maven speedup: ${comparison.speedup.toFixed(2)}×** · Serial ${seconds(comparison.serialMs)} · Parallel ${seconds(comparison.parallelMs)} (first Maven start to last shard finish).`,
-    );
-  } else if (slowest > 0) {
-    performance.push(`Estimated test speedup **${(total / slowest).toFixed(2)}×** (sum of JUnit times / slowest shard, excluding setup).`);
-  }
-  return [
-    '### Aggregated test results',
-    '',
-    `Coverage validated for **${tests.length} classes** on **${shards.length} shards**. ${tests.filter((t) => t.isNew).length} new classes.`,
-    '',
-    ...[...excluded].map(([name, source]) => `- No tests found for \`${name}\` (${source})`),
-    ...(excluded.size ? [''] : []),
-    `${summary.total} tests · ${summary.passed} passed · ${summary.failed} failed · ${summary.errors} errors · ${summary.skipped} skipped`,
-    '',
-    '| Shard | Estimated JUnit time | Actual JUnit time | Maven elapsed | Exit code |',
-    '|---:|---:|---:|---:|---:|',
-    ...shards.map((s) => `| ${s.index} | ${s.estimated.toFixed(2)}s | ${s.actual.toFixed(2)}s | ${seconds(s.elapsedMs)} | ${s.exitCode} |`),
-    '',
-    ...performance,
-    '',
-    slowest > 0
-      ? `Slowest shard **${((slowest * shards.length / total - 1) * 100).toFixed(1)}%** above average by JUnit time.`
-      : 'JUnit timings unavailable.',
-    '',
-  ].join('\n');
-}
-
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const args = Object.fromEntries(argv.map((arg) => arg.slice(2).split(/=(.*)/s)));
   const reportsDir = args['reports-dir'] || env.INPUT_REPORTS_DIR || './merged-reports';
@@ -83,13 +48,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     result = validateResults(manifest, reportsDir, serialDir);
   } catch (error) {
-    if (env.GITHUB_STEP_SUMMARY) {
-      const title = serialDir ? 'Serial comparison failed' : 'Test coverage validation failed';
-      // Summaries are size-limited and can render HTML from user-provided test names.
-      const details = error.message.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-      const excerpt = details.length > 100000 ? details.slice(0, 100000) + '\n… See the merge log for all discrepancies.' : details;
-      appendFileSync(env.GITHUB_STEP_SUMMARY, `### ${title}\n\nTimings were not saved.\n\n<pre>${excerpt}</pre>\n`);
-    }
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, validationMarkdown(error));
     throw error;
   }
 
@@ -111,12 +70,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (env.GITHUB_OUTPUT) {
     for (const [key, value] of Object.entries(summary)) appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown(summary, shards, tests, comparison, excluded));
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown(summary, tests, result));
 
   if (!success) {
     if (mavenErrors.length || env.INPUT_FAIL_ON_FAILURE !== 'false') {
-      const issues = [...mavenErrors];
-      if (counters.failures || counters.errors) issues.push('Tests failed or errored', ...testFailures(result.cases));
+      const issues = [];
+      if (result.failures.length) issues.push('Tests failed or errored', ...failureLines(result.failures));
+      issues.push(...mavenErrors);
       throw new Error(issues.join('\n'));
     }
     return summary;
