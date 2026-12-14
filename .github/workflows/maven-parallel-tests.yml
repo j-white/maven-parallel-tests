@@ -113,7 +113,7 @@ jobs:
 
       - name: Upload pre-built target
         if: inputs.enabled && inputs.package-args != '' && inputs.build-artifact-name != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.build-artifact-name }}
           path: |
