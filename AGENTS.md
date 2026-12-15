@@ -8,40 +8,67 @@ gotchas a code-modifying agent needs to stay correct.
 
 A trio of GitHub **composite actions** (`setup/`, `execute/`, `merge/`) that
 fan out a Maven test suite across N runners by Longest Processing Time first
-(LPT) scheduling over historical JUnit timings. The actions use shell and
-Node 20. A JDK source-file probe checks JUnit discovery on the Maven
-runner when candidates lack reports. There is **no build step** or bundler.
+(LPT) scheduling over historical JUnit timings. All three actions, including
+merge, require Java 17+. Keep the composites thin: they handle GitHub artifacts
+and caches, then delegate to `java -jar dist/maven-parallel-tests.jar`.
+The reusable workflow uses the CLI's `link-setup` command for local setup
+actions. Consumers need neither Node.js nor a POM change.
+
+Ship and use both committed JARs from the same revision. The shaded CLI runs
+outside the consumer's test JVM. `dist/junit-listener.jar` supplies only
+`sharding/Discover.class` and its `TestExecutionListener` service registration.
+Discovery uses the project's JUnit classpath. Workers pass the listener via
+`-Dmaven.test.additionalClasspath`; reject conflicting user settings rather
+than replacing them. Never copy the listener into `target/test-classes`.
 
 ## Layout
 
 | Path                          | Purpose                                                                                |
 | ----------------------------- | -------------------------------------------------------------------------------------- |
-| `setup/action.yml`            | Composite action — restores timings cache, runs `scripts/split.js`, uploads shards.    |
-| `execute/action.yml`          | Composite action — downloads shards, invokes Maven with `-D*.includesFile`.            |
-| `merge/action.yml`            | Composite action — downloads results, runs `scripts/merge.js`, saves timings cache.    |
-| `scripts/split.js`            | Test discovery + LPT bin-packing. Exports its internals for unit testing.              |
-| `scripts/discover.js` and `execute/Discover.java` | Check unreported candidates against a known test using the project's JUnit Platform launcher. |
-| `scripts/junit.js`            | Parse JUnit XML and collect readable reports plus diagnostics.                        |
-| `scripts/validation.js`       | Validate assignments, execution records, coverage and optional serial evidence.       |
-| `scripts/compare.js`          | Compare test identities, outcomes and multiplicity. Measure speedup.                  |
-| `scripts/summary.js`          | Render individual failures, validation diagnostics and totals for GitHub Actions.    |
-| `scripts/merge.js`            | Publish summaries and write `durations.json` for successful runs.                      |
+| `setup/action.yml`            | Restore timings, run `split`, upload the plan and includes files. |
+| `execute/action.yml`          | Download the plan, run `execute`, upload worker evidence. |
+| `merge/action.yml`            | Download results, run `merge`, save timings only on success. |
+| `protocol/`                   | `Protocol.java`: shared compile-time constants for discovery and listener records. |
+| `core/`                       | Maven model validation, discovery, LPT planning, worker execution, evidence and XML validation, serial comparison and summaries. |
+| `cli/`                        | `Main.java` and `Option.java`: subcommands, flags, environment, GitHub outputs and exit codes. |
+| `junit-listener/`             | Package `execute/Discover.java` as both the inventory probe and worker listener, with its ServiceLoader entry. |
+| `dist/`, `tests/Distribution.java` | Prebuilt CLI/listener pair and its regeneration and verification tool. |
+| `scripts/*.js`, `execute/run.sh` | Legacy reference implementation and test tooling only. Never invoke from consumer actions. |
 | `scripts/capture-fixtures.js` | One-off helper to refresh `fixtures/junit-reports/` from a real Maven checkout.        |
-| `tests/`                      | Vitest unit + integration tests against `scripts/*.js`.                                |
+| `*/src/test/java/`, `tests/`  | Java tests, Vitest reference tests, mutation checks and Maven harnesses. |
 | `fixtures/junit-reports/`     | Real (stripped) Surefire 3.x XMLs + 2 synthetic fixtures for failure/skip paths.       |
 | `fixtures/sample-maven/`      | Minimal Maven project the self-test workflow runs end-to-end against.                  |
-| `.github/workflows/ci.yml`    | Unit-test CI (Node 20 & 22 matrix) + `action.yml` schema sanity check.                 |
+| `fixtures/framework-maven/` | Quarkus-style logging, Spring extension and full Quarkus probe profiles. |
+| `tests/oracle.mjs`, `tests/maven-e2e.mjs` | Independent XML/marker comparisons and Maven fault tests. |
+| `.github/workflows/ci.yml`    | Node 20/22, mutations, hosted wiring, pinned Maven compatibility and release gates. |
+| `.github/workflows/probes.yml` | Separate exploratory upstream checks. |
 | `.github/workflows/self-test.yml` | Full `setup -> execute (matrix) -> merge` pipeline against `fixtures/sample-maven/`. |
 | `examples/caller-workflow.yml`    | Example integration with PostgreSQL and a deploy gate.                    |
 
 ## Testing
 
-Run the same checks CI runs, in this order, before declaring work done:
+Use JDK 17 for the distribution build. From the repository root:
+
+```bash
+mvn -B -ntp clean verify
+java tests/Distribution.java --write  # only when intentionally regenerating dist/
+java tests/Distribution.java          # verify dist/ against the build
+```
+
+Commit both generated JARs with their source changes. When verifying an
+existing checkout, omit `--write` so a stale distribution fails the check.
+Then run the test harnesses with Node 20+ and Maven on `PATH`:
 
 ```bash
 npm ci              # use ci, not install — keeps package-lock.json honest
-npm run lint        # node --check on scripts/split.js and scripts/merge.js
+npm run lint        # syntax-check scripts/*.js and execute/run.sh
 npm test            # vitest run — unit + fixture-driven integration
+npm run test:mutations       # JavaScript source mutations in disposable copies
+npm run test:maven           # dist/ vs plain Maven, multiple forks, worker and listener faults
+npm run test:reference       # legacy JS/shell implementation against Maven
+npm run test:java-mutations  # mutate actual Java sources and test the mutants
+actionlint .github/workflows/*.yml examples/*.yml
+shellcheck execute/run.sh tests/ci-maven.sh
 ```
 
 Optional but recommended when you've touched parsing or bin-packing:
@@ -53,9 +80,9 @@ npm run test:watch      # vitest in watch mode for iterative dev
 
 ### Test layers, and when each one matters
 
-1. **Unit tests** — [`tests/`](tests/) separates splitting, discovery,
-   JUnit parsing, execution, comparison, and merge validation. Run the
-   whole suite for changes to `scripts/*.js`.
+1. **Unit tests** — cover production behavior in the relevant Maven module.
+   Keep argument and environment handling in `cli/` and test the underlying
+   behavior in `core/`. Run the full Vitest suite for `scripts/*.js` changes.
 2. **Fixture-based integration** — `fixtures/junit-reports/` is the source
    of truth for Surefire XML shapes. Put focused regression reports,
    including invalid XML, in `fixtures/validation/`. Don't write hand-rolled
@@ -68,11 +95,37 @@ npm run test:watch      # vitest in watch mode for iterative dev
    wires all three composite actions against `fixtures/sample-maven/`
    and asserts:
    - `matrix-json` equals `[0,1,2]` for `split-total: 3`
-   - `total-tests` equals `7` (six test classes and one filename-matched helper)
+   - `total-tests` equals `7` (including the secondary class, excluding helpers)
    - Each shard emits ≥1 `TEST-*.xml`
-   - The merged aggregate reports `total = passed = 11`, `failed = errors = 0`
+   - The merged aggregate reports `total = passed = 20`, `failed = errors = 0`
+   - CI `verify` expects 24 cases, 23 passed and one explicitly disabled.
+   - The separate local Maven regression generates one more compiled-only test.
    If you change action inputs/outputs or shard semantics, update these
    assertions and the `EXPECTED_TOTAL_TESTS` env var in lockstep.
+4. **Execution integrity** — keep `tests/oracle.mjs` independent of production
+   parsing, validation and discovery. Every active sample invocation writes
+   a distinct marker, listed in `fixtures/sample-maven/expected.json`. Include
+   duplicate display names, not just unique ones. Never predict the number of
+   runtime registrations in consumer projects. A listener I/O failure must
+   invalidate the plan even if JUnit catches the exception.
+5. **Regression testing** — rerun property cases with `MPT_SEED=<integer> npm test`.
+   Both mutation suites must start with a passing baseline, mutate only copies,
+   and require the intended test to catch each bypass. JS mutations do not
+   exercise Java. Update mutation targets when refactoring, not the expected
+   failure away.
+
+Protocol 3 uses explicit parent IDs, owner classes and kinds. An empty parent
+identifies the top-level owner; only `generator` nodes register children. Treat
+IDs as opaque outside the JUnit helper. Keep `Protocol.VERSION` and the JS
+reference in `scripts/identity.js` in sync. Rebuild both JARs after protocol
+changes: the listener inlines compile-time constants. Test incompatible headers,
+malformed trees, missing records and stale artifacts.
+
+Use the pinned combinations and reproduction commands in [README.md](README.md).
+Run `MPT_FRAMEWORK=quarkus npm run test:maven` on JDK 25 for the optional runtime
+probe. Require hosted wiring (including the verified SHA) and full supported
+matrix on the tagged revision before release. Never promote a nightly probe to
+supported status based on a single successful local run.
 
 ### Local iteration on the GitHub Actions plumbing
 
@@ -83,31 +136,27 @@ change local Maven settings.
 
 ### Tests that must keep passing on the CI matrix
 
-CI runs vitest on **Node 20 and Node 22**. Don't reach for syntax or APIs
-that are unavailable on 20. The composite actions themselves assume
-Node 20+ (preinstalled on GitHub-hosted runners) — if you add a new
-language feature, verify it works on 20.
+Keep production Java compatible with release 17, even when testing newer
+JDKs. CI targets **Node 20 and Node 22** for Vitest. Keep reference and
+test scripts compatible with Node 20.
 
 ## Coding conventions
 
-- **ESM only.** `package.json` is `"type": "module"`. Use `import` /
+- **Prefer named constants** for protocol fields, flags, environment
+  variables and filenames. Define shared wire values once in
+  [`Protocol.java`](protocol/src/main/java/io/github/mavenparallel/Protocol.java).
+  Use compile-time primitive and String constants there: the listener must
+  not depend on the protocol JAR at runtime.
+- **JavaScript is ESM only.** `package.json` is `"type": "module"`. Use `import` /
   `export`, not `require`. Use `node:`-prefixed builtins
   (`import { readFileSync } from 'node:fs'`).
 - **2-space indent, LF, final newline, no trailing whitespace.** Enforced
-  by `.editorconfig`. Java/XML in fixtures uses 4-space indent.
-- **No new runtime dependencies without a very good reason.** The only
-  prod dep is `saxes` (and its single transitive `xmlchars`).
-  Both are vendored — see the next bullet.
-- **`node_modules/` is partially committed on purpose.** `.gitignore`
-  uses `/node_modules/*` with `!/node_modules/saxes` and
-  `!/node_modules/xmlchars` allowlist entries so the composite actions
-  ship with their runtime deps and don't need `npm install` on every
-  job. If you add a dep, you must (a) justify it, (b) extend the
-  allowlist, and (c) `git add node_modules/<new-dep>` explicitly.
-- **Exports exist for testability.** `scripts/split.js` and `scripts/merge.js`
-  export their internal helpers (`globToRegex`, `binPack`, `parseDurationsFromXml`,
-  etc.). When adding logic, prefer a small exported pure function over
-  inlining inside the CLI `main()`.
+  by `.editorconfig`. Java and XML use 4-space indent.
+- **Keep dependencies isolated.** Justify new CLI runtime dependencies.
+  Keep JUnit and `protocol` as `provided` in `junit-listener/`; never shade
+  the CLI or its libraries into the listener.
+- **Keep logic testable.** Prefer small pure functions over inlining
+  behavior inside the CLI `main()`.
 - **Composite actions only.** Every `action.yml` must declare
   `using: 'composite'`. The `validate-actions` CI job enforces this.
 - **No code comments that just narrate.** Comments should explain
@@ -128,15 +177,18 @@ inputs/outputs is a public-API change. Keep these in sync:
 
 ## Things to not do
 
-- Don't introduce a build/bundle step. The "read = run" property is a
-  deliberate design choice.
-- Don't add `npm install` to any `action.yml`. Runtime deps are vendored.
+- Don't build the distribution in consumer jobs, install npm dependencies in
+  `action.yml`, or fall back to the JS reference if a JAR is missing.
 - Don't widen `cache: write` mutation beyond the `merge` action — the
   whole concurrency story relies on shards being read-only against the
   cache.
 - Don't replace the includesFile mechanism with command-line `-Dtest=`
   enumeration. The whole point of this action is to dodge command-line
   length limits and shell-escape pitfalls.
+- Don't infer eligibility from timing data, absence in serial XML or source filenames.
+  Missing inventory, listener records, Maven completion or XML evidence must
+  fail even with serial comparison disabled. Keep all three actions on the
+  same manifest schema. Re-run all jobs when the run attempt changes.
 - Don't commit captured fixtures with their full `<system-out>` /
   `<properties>` blocks. `scripts/capture-fixtures.js` strips them for a
   reason — keep fixtures small.

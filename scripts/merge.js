@@ -46,14 +46,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let result;
   try {
     manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    result = validateResults(manifest, reportsDir, serialDir);
+    result = validateResults(manifest, reportsDir, serialDir, env);
   } catch (error) {
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, validationMarkdown(error));
     throw error;
   }
 
-  const { counters, durations, shards, files, comparison, excluded } = result;
-  const tests = manifest.buckets.flatMap((b) => b.tests).filter((t) => !excluded.has(t.classname));
+  const { counters, durations, shards, files, comparison } = result;
+  const tests = manifest.buckets.flatMap((b) => b.tests);
   const mavenErrors = mavenFailures(shards);
   const success = !mavenErrors.length && !counters.failures && !counters.errors;
   const summary = {
@@ -73,13 +73,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown(summary, tests, result));
 
   if (!success) {
-    if (mavenErrors.length || env.INPUT_FAIL_ON_FAILURE !== 'false') {
-      const issues = [];
-      if (result.failures.length) issues.push('Tests failed or errored', ...failureLines(result.failures));
-      issues.push(...mavenErrors);
-      throw new Error(issues.join('\n'));
-    }
-    return summary;
+    const issues = [];
+    if (result.failures.length) issues.push('Tests failed or errored', ...failureLines(result.failures));
+    issues.push(...mavenErrors);
+    throw new Error(issues.join('\n'));
   }
 
   // Use the history that was actually used to plan the split, even if a

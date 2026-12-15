@@ -138,6 +138,8 @@ export function parseReport(xml) {
         outcome: 'passed',
       };
       suite.cases.push(test);
+    } else if (['flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'].includes(name)) {
+      throw new Error(`Flaky or retried test (${name}): ${test?.classname}#${test?.name}`);
     } else if (['failure', 'error', 'skipped'].includes(name)) {
       if (parent !== 'testcase' || test.outcome !== 'passed') throw new Error(`Invalid ${name} element`);
       test.outcome = name === 'skipped' ? name : name + 's';

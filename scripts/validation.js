@@ -2,6 +2,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { addCounters, collectReports, emptyCounters, outerClass } from './junit.js';
 import { caseDifferences, measureSpeedup } from './compare.js';
+import { checkIdentity, digest } from './identity.js';
+import { validateEvidence } from './evidence.js';
 
 export function validateManifest(manifest) {
   const { splitTotal, totalTests, buckets } = manifest;
@@ -27,6 +29,10 @@ export function validateManifest(manifest) {
     }
   }
   if (assignments.size !== totalTests) issues.push('Inconsistent manifest class count');
+  if (!Array.isArray(manifest.excluded) || manifest.excluded.some((name) =>
+    typeof name !== 'string' || !name.trim() || assignments.has(name))) issues.push('Invalid discovery exclusions');
+  if (!/^[a-f0-9]{64}$/.test(manifest.optionsHash) || typeof manifest.unsharded !== 'boolean' ||
+      (manifest.unsharded && splitTotal !== 1)) issues.push('Invalid Maven plan settings');
   if (issues.length) throw new Error(issues.join('\n'));
   return assignments;
 }
@@ -39,7 +45,7 @@ function artifactDirectories(reportsDir, buckets, issues) {
   // even when merge-multiple is false. It may be the only surviving shard.
   if (entries.some((entry) => entry.isFile() && entry.name === 'execution.json')) {
     for (const entry of entries) {
-      const allowed = entry.isDirectory() ? ['surefire-reports', 'failsafe-reports'] : ['execution.json', 'discovery.json'];
+      const allowed = entry.isDirectory() ? ['surefire-reports', 'failsafe-reports', 'events'] : ['execution.json'];
       if (!allowed.includes(entry.name)) issues.push(`Unexpected entry in single shard artifact: ${entry.name}`);
     }
     try {
@@ -63,7 +69,7 @@ function artifactDirectories(reportsDir, buckets, issues) {
   return directories;
 }
 
-function readRun(dir, index) {
+function readRun(dir, index, tests, manifestHash) {
   const result = collectReports(dir);
   const label = index === 'serial' ? 'Serial baseline' : `Shard ${index}`;
   try {
@@ -73,8 +79,14 @@ function readRun(dir, index) {
       throw new Error('Invalid timing, exit code or index');
     }
     result.execution = record;
+    if (record.manifestHash !== manifestHash) result.issues.push(`${label} used a different or stale manifest`);
   } catch (error) {
     result.issues.push(`${label} has no valid Maven completion record: ${error.message}`);
+  }
+  try {
+    validateEvidence(dir, tests, result.suites);
+  } catch (error) {
+    result.issues.push(`${label} listener validation failed: ${error.message}`);
   }
   result.failures = [];
   for (const suite of result.suites) {
@@ -90,34 +102,15 @@ function readRun(dir, index) {
   return result;
 }
 
-function readDiscovery(dir, bucket, issues) {
-  const path = join(dir, 'discovery.json');
-  if (!existsSync(path)) return new Map();
-  try {
-    const evidence = JSON.parse(readFileSync(path, 'utf8'));
-    const assigned = new Set(bucket.tests.map((t) => t.classname));
-    if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) ||
-        Object.entries(evidence).some(([name, found]) => !assigned.has(name) || typeof found !== 'boolean')) {
-      throw new Error('Expected only assigned class names and boolean discovery results');
-    }
-    return new Map(Object.entries(evidence));
-  } catch (error) {
-    issues.push(`Invalid discovery evidence on shard ${bucket.index}: ${error.message}`);
-    return new Map();
-  }
-}
-
 function checkSuites(suites, index, assignments, seen, issues) {
   const serial = index === 'serial';
   const label = serial ? 'serial baseline' : `shard ${index}`;
-  const reported = new Set();
   const covered = new Set();
   for (const suite of suites) {
     const owner = outerClass(suite.name);
     const expected = assignments.get(owner);
     if (seen.suites.has(suite.name)) issues.push(`Duplicate test suite ${suite.name} on ${label}`);
     seen.suites.add(suite.name);
-    reported.add(owner);
     const folder = basename(dirname(suite.path));
     // The CLI also accepts a flat directory of unsharded reports.
     const flat = serial && !['surefire-reports', 'failsafe-reports'].includes(folder);
@@ -138,23 +131,17 @@ function checkSuites(suites, index, assignments, seen, issues) {
       seen.cases.set(key, suite.name);
     }
   }
-  return { reported, covered };
+  return covered;
 }
 
-function compareBaseline(dir, cases, shards, assignments) {
-  const serial = readRun(dir, 'serial');
+function compareBaseline(dir, cases, shards, assignments, manifest, hash) {
+  const serial = readRun(dir, 'serial', manifest.buckets.flatMap((b) => b.tests), hash);
   const { issues, execution, counters, suites } = serial;
   const baseline = suites.flatMap((s) => s.cases);
   if (baseline.length !== counters.tests) issues.push('Incomplete serial test cases');
   if (execution && execution.exitCode !== 0) issues.push(`Serial Maven run failed with exit code ${execution.exitCode}`);
   const seen = { suites: new Set(), cases: new Map() };
-  const { reported, covered } = checkSuites(suites, 'serial', assignments, seen, issues);
-  // A passing Surefire baseline cannot vouch for a Failsafe phase that
-  // produced no cases, or vice versa.
-  const providers = new Set();
-  if (!issues.length && !counters.failures && !counters.errors) {
-    for (const owner of covered) providers.add(assignments.get(owner).provider);
-  }
+  checkSuites(suites, 'serial', assignments, seen, issues);
   issues.push(...caseDifferences(baseline, cases));
   let comparison;
   try {
@@ -162,14 +149,7 @@ function compareBaseline(dir, cases, shards, assignments) {
   } catch (error) {
     issues.push(error.message);
   }
-  return { reported, providers, issues, comparison, failures: serial.failures };
-}
-
-function exclusionReason({ classname, provider, reported, found }, serial) {
-  // Any positive evidence wins, even when the suite has no cases.
-  if (reported || found === true || serial?.reported.has(classname)) return;
-  if (found === false) return 'JUnit Platform';
-  if (serial?.providers.has(provider)) return 'serial baseline';
+  return { issues, comparison, failures: serial.failures };
 }
 
 export function mavenFailures(shards) {
@@ -195,8 +175,10 @@ export class ValidationError extends Error {
   }
 }
 
-export function validateResults(manifest, reportsDir, serialDir) {
+export function validateResults(manifest, reportsDir, serialDir, env = process.env) {
+  checkIdentity(manifest, env);
   const assignments = validateManifest(manifest);
+  const hash = digest(manifest);
   const issues = [];
   const directories = artifactDirectories(reportsDir, manifest.buckets, issues);
   const counters = emptyCounters();
@@ -205,7 +187,6 @@ export function validateResults(manifest, reportsDir, serialDir) {
   const shards = [];
   const cases = [];
   const failures = [];
-  const unresolved = [];
   let files = 0;
   for (const bucket of manifest.buckets) {
     const { index } = bucket;
@@ -214,16 +195,13 @@ export function validateResults(manifest, reportsDir, serialDir) {
       issues.push(`Missing results artifact for shard ${index}`);
       continue;
     }
-    const run = readRun(dir, index);
+    const run = readRun(dir, index, bucket.tests, hash);
     issues.push(...run.issues);
     failures.push(...run.failures);
     if (!run.counters.tests) issues.push(`Shard ${index} has no test results`);
-    const { covered, reported } = checkSuites(run.suites, index, assignments, seen, issues);
-    const discovery = readDiscovery(dir, bucket, issues);
-    for (const { classname, provider } of bucket.tests) {
-      if (!covered.has(classname)) {
-        unresolved.push({ index, classname, provider, reported: reported.has(classname), found: discovery.get(classname) });
-      }
+    const covered = checkSuites(run.suites, index, assignments, seen, issues);
+    for (const { classname } of bucket.tests) {
+      if (!covered.has(classname)) issues.push(`Shard ${index} missing test classes: ${classname}`);
     }
     for (const suite of run.suites) cases.push(...suite.cases);
     files += run.files;
@@ -235,12 +213,11 @@ export function validateResults(manifest, reportsDir, serialDir) {
     });
   }
 
-  const serial = serialDir ? compareBaseline(serialDir, cases, shards, assignments) : undefined;
-  const excluded = new Map();
-  for (const candidate of unresolved) {
-    const reason = exclusionReason(candidate, serial);
-    if (reason) excluded.set(candidate.classname, reason);
-    else issues.push(`Shard ${candidate.index} missing test classes: ${candidate.classname}`);
+  const serial = serialDir ? compareBaseline(serialDir, cases, shards, assignments, manifest, hash) : undefined;
+  const excluded = new Map(manifest.excluded.map((name) => [name, 'JUnit Platform']));
+  if (counters.tests === counters.skipped) issues.push('No tests executed: all missing or skipped');
+  if ((env.GITHUB_ACTIONS || env.INPUT_WORKERS_SUCCESS !== undefined) && env.INPUT_WORKERS_SUCCESS !== 'true') {
+    issues.push('One or more required Maven workers did not succeed');
   }
   if (serial) failures.push(...serial.failures);
   if (issues.length || serial?.issues.length) {

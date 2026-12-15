@@ -1,5 +1,4 @@
-# Node - commit the runtime deps (saxes + its only dep xmlchars)
-# so composite actions are truly plug-and-play with no install step.
+# The independent Maven parity harness uses saxes and xmlchars without npm ci.
 /node_modules/*
 !/node_modules/saxes
 !/node_modules/xmlchars
@@ -20,6 +19,8 @@ Thumbs.db
 
 # Local test scratch
 shards/
+baseline-serial/
+merged-reports/
 test-durations/
 target/
 

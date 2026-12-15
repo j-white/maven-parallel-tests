@@ -1,22 +1,26 @@
 name: 'Parallel Maven Tests - Setup'
-description: 'Discover test classes and balance shards by historical JUnit time (LPT).'
+description: 'Compile tests, discover JUnit classes and balance shards by historical JUnit time (LPT). Requires JDK 17+ and Maven.'
 
 inputs:
   split-total:
     description: 'Maximum number of shards.'
     default: '5'
   maven-args:
-    description: 'Match execute. Goals such as verify also discover Failsafe tests.'
+    description: 'Use test or verify with the same Maven options as execute, including settings.'
     default: 'test'
+  unsharded:
+    description: 'Plan one unfiltered Maven run with the same discovery and verification requirements.'
+    default: 'false'
+  # Composite actions only warn about unknown inputs. Reject legacy filters explicitly.
   test-globs:
-    description: 'Comma- or newline-separated Surefire patterns. Defaults to Maven conventions.'
+    description: 'Unsupported. Remove this input.'
     default: ''
   failsafe-globs:
-    description: 'Comma- or newline-separated Failsafe patterns. Defaults to Maven conventions.'
+    description: 'Unsupported. Remove this input.'
     default: ''
   test-source-dirs:
-    description: 'Comma- or newline-separated test source roots relative to working-directory.'
-    default: 'src/test/java'
+    description: 'Unsupported. Remove this input.'
+    default: ''
   working-directory:
     description: 'Project root containing pom.xml.'
     default: '.'
@@ -41,15 +45,22 @@ outputs:
     description: 'Name of the shard artifact.'
     value: ${{ inputs.shards-artifact-name }}
   total-tests:
-    description: 'Number of candidate classes matching the source patterns.'
+    description: 'Number of discovered test classes.'
     value: ${{ steps.split.outputs.total-tests }}
   new-tests:
-    description: 'Number of candidate classes without historical timings.'
+    description: 'Number of discovered test classes without historical timings.'
     value: ${{ steps.split.outputs.new-tests }}
 
 runs:
   using: 'composite'
   steps:
+    - name: Reject obsolete source filters
+      if: inputs.test-globs != '' || inputs.failsafe-globs != '' || inputs.test-source-dirs != ''
+      shell: bash
+      run: |
+        echo '::error::Source filters are unsupported. Remove test-globs, failsafe-globs and test-source-dirs.'
+        exit 1
+
     - name: Restore historical test timings
       uses: actions/cache/restore@v6
       continue-on-error: true
@@ -67,12 +78,10 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_MAVEN_ARGS: ${{ inputs.maven-args }}
         INPUT_SPLIT_TOTAL: ${{ inputs.split-total }}
-        INPUT_TEST_GLOBS: ${{ inputs.test-globs }}
-        INPUT_FAILSAFE_GLOBS: ${{ inputs.failsafe-globs }}
-        INPUT_TEST_SOURCE_DIRS: ${{ inputs.test-source-dirs }}
+        INPUT_UNSHARDED: ${{ inputs.unsharded }}
         INPUT_OUTPUT_DIR: ${{ runner.temp }}/parallel-test-shards
         INPUT_DURATIONS_JSON: ${{ inputs.durations-dir }}/durations.json
-      run: node "${GITHUB_ACTION_PATH}/../scripts/split.js"
+      run: java -jar "$GITHUB_ACTION_PATH/../dist/maven-parallel-tests.jar" split
 
     - name: Upload shard inclusion files and manifest
       uses: actions/upload-artifact@v7

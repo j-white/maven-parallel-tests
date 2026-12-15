@@ -14,6 +14,7 @@ class ExampleIT extends BaseTest {
         @ParameterizedTest
         @ValueSource(ints = {1, 2})
         void positive(int value) {
+            Mark.record("ExampleIT.Inputs.positive:" + value);
             assertTrue(value > 0);
         }
 

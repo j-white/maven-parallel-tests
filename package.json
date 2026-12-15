@@ -8,11 +8,15 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "vitest run tests/",
-    "test:watch": "vitest tests/",
-    "test:coverage": "vitest run tests/ --coverage --coverage.include=scripts/*.js",
+    "test": "vitest run --dir tests",
+    "test:maven": "node tests/maven-e2e.mjs",
+    "test:reference": "MPT_REFERENCE=js node tests/maven-e2e.mjs",
+    "test:java-mutations": "node tests/java-mutations.mjs",
+    "test:mutations": "node tests/mutations.mjs",
+    "test:watch": "vitest --dir tests",
+    "test:coverage": "vitest run --dir tests --coverage --coverage.include=scripts/*.js",
     "capture-fixtures": "node scripts/capture-fixtures.js",
-    "lint": "for file in scripts/*.js; do node --check \"$file\" || exit 1; done && bash -n execute/run.sh"
+    "lint": "for file in scripts/*.js tests/*.mjs; do node --check \"$file\" || exit 1; done && bash -n execute/run.sh"
   },
   "dependencies": {
     "saxes": "6.0.0"

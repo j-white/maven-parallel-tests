@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       enabled:
-        description: 'Set false to run Maven once without filtering or sharding.'
+        description: 'Set false to verify one unfiltered test run without a serial comparison.'
         type: boolean
         default: true
       setup-action:
@@ -20,7 +20,7 @@ on:
         type: number
         default: 5
       java-version:
-        description: 'JDK version for setup-java.'
+        description: 'JDK version for setup-java (17 or newer).'
         type: string
         default: '21'
       java-distribution:
@@ -47,31 +47,22 @@ on:
         description: 'Artifact for the optional pre-built target directory. Leave empty to skip sharing.'
         type: string
         default: 'parallel-target'
+      artifact-prefix:
+        description: 'Unique prefix for artifacts when calling this workflow more than once in a run.'
+        type: string
+        default: ''
       test-args:
-        description: 'Maven arguments. Use verify to include Failsafe.'
+        description: 'Maven test or verify with options (e.g. verify -s ci-settings.xml). Use verify to include Failsafe.'
         type: string
         default: 'test'
-      test-globs:
-        description: 'Comma- or newline-separated Surefire include patterns.'
-        type: string
-        default: ''
-      failsafe-globs:
-        description: 'Comma- or newline-separated Failsafe include patterns.'
-        type: string
-        default: ''
-      test-source-dirs:
-        description: 'Comma- or newline-separated test source roots.'
-        type: string
-        default: 'src/test/java'
       cache-key-prefix:
         description: 'Timing cache key prefix.'
         type: string
         default: 'maven-test-timings'
-      fail-on-failure:
-        description: 'Fail on reported test failures even when Maven exited successfully.'
-        type: boolean
-        default: true
     outputs:
+      success:
+        description: 'True only after all jobs succeeded and the test evidence was verified.'
+        value: ${{ jobs.release-gate.outputs.success }}
       matrix-json:
         description: 'JSON array of shard indices.'
         value: ${{ jobs.init.outputs.matrix-json }}
@@ -97,7 +88,7 @@ on:
 # Maven jobs inherit the caller's permissions so its setup action can request OIDC.
 jobs:
   init:
-    name: ${{ inputs.enabled && 'Split tests' || 'Run Maven without sharding' }}
+    name: Discover and plan tests
     runs-on: ${{ inputs.runs-on }}
     outputs:
       matrix-json: ${{ steps.split.outputs.matrix-json }}
@@ -107,18 +98,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Check out parallel test actions
-        if: inputs.enabled || inputs.setup-action != ''
         uses: actions/checkout@v7
         with: &actions
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .maven-parallel-tests
           persist-credentials: false
-      - name: Set up Java
-        id: java
-        if: "!inputs.enabled || inputs.package-args != ''"
+      - &java
+        name: Set up Java
         uses: actions/setup-java@v6
-        with: &java
+        with:
           problem-matcher: ${{ inputs.show-java-annotations }}
           settings-path: ${{ runner.temp }}/maven-settings
           overwrite-settings: false
@@ -127,27 +116,26 @@ jobs:
           cache: maven
           cache-dependency-path: ${{ inputs.working-directory }}/pom.xml
 
-      # Local uses paths are static. Resolve the caller's directory only on
-      # runners that will actually invoke Maven.
+      # Local uses paths are static. Resolve the caller's directory after checkout.
       - &link-setup
         name: Locate caller setup action
         id: link-setup
-        if: inputs.setup-action != '' && steps.java.outcome == 'success'
+        if: inputs.setup-action != ''
         shell: bash
         env:
           SETUP_ACTION: ${{ inputs.setup-action }}
-        run: node .maven-parallel-tests/scripts/link-setup.js
+        run: java -jar .maven-parallel-tests/dist/maven-parallel-tests.jar link-setup
       - &run-setup
         name: Run caller setup action
         if: steps.link-setup.outcome == 'success'
         uses: ./.maven-parallel-tests/caller-setup
 
-      - name: Build once or run unsharded
-        if: "!inputs.enabled || inputs.package-args != ''"
+      - name: Build optional shared target
+        if: inputs.enabled && inputs.package-args != ''
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
-          GOALS: ${{ inputs.enabled && inputs.package-args || inputs.test-args }}
+          GOALS: ${{ inputs.package-args }}
         run: |
           read -r -a args <<< "${GOALS//$'\n'/ }"
           mvn --batch-mode --no-transfer-progress "${args[@]}"
@@ -156,7 +144,7 @@ jobs:
         if: inputs.enabled && inputs.package-args != '' && inputs.build-artifact-name != ''
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.build-artifact-name }}
+          name: ${{ inputs.artifact-prefix }}${{ inputs.build-artifact-name }}
           path: |
             ${{ inputs.working-directory }}/target
             !${{ inputs.working-directory }}/target/surefire-reports
@@ -165,42 +153,38 @@ jobs:
           retention-days: 1
 
       - id: split
-        if: inputs.enabled
         uses: ./.maven-parallel-tests/setup
         with:
           split-total: ${{ inputs.split-total }}
+          shards-artifact-name: ${{ inputs.artifact-prefix }}parallel-test-shards
+          unsharded: ${{ !inputs.enabled }}
           maven-args: ${{ inputs.test-args }}
-          test-globs: ${{ inputs.test-globs }}
-          failsafe-globs: ${{ inputs.failsafe-globs }}
-          test-source-dirs: ${{ inputs.test-source-dirs }}
           working-directory: ${{ inputs.working-directory }}
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
 
   test:
     name: ${{ matrix.split-index == 'serial' && 'Serial baseline' || format('Test shard {0}', matrix.split-index) }}
     needs: init
-    if: inputs.enabled
     runs-on: ${{ inputs.runs-on }}
     strategy:
       fail-fast: false
       matrix:
         split-index: ${{ fromJSON(needs.init.outputs.matrix-json) }}
-        include: ${{ fromJSON(inputs.compare-serial && '[{"split-index":"serial"}]' || '[]') }}
+        include: ${{ fromJSON(inputs.enabled && inputs.compare-serial && '[{"split-index":"serial"}]' || '[]') }}
     steps:
       - *caller
       - uses: actions/checkout@v7
         with: *actions
-      - id: java
-        uses: actions/setup-java@v6
-        with: *java
+      - *java
       - *link-setup
       - *run-setup
       - uses: ./.maven-parallel-tests/execute
         with:
           split-index: ${{ matrix.split-index }}
-          results-artifact-prefix: ${{ matrix.split-index == 'serial' && 'baseline' || 'test-results' }}
+          shards-artifact-name: ${{ inputs.artifact-prefix }}parallel-test-shards
+          results-artifact-prefix: ${{ inputs.artifact-prefix }}${{ matrix.split-index == 'serial' && 'baseline' || 'test-results' }}
           working-directory: ${{ inputs.working-directory }}
-          build-artifact-name: ${{ inputs.package-args != '' && inputs.build-artifact-name || '' }}
+          build-artifact-name: ${{ inputs.enabled && inputs.package-args != '' && inputs.build-artifact-name != '' && format('{0}{1}', inputs.artifact-prefix, inputs.build-artifact-name) || '' }}
           maven-args: ${{ inputs.test-args }}
 
   merge:
@@ -208,9 +192,10 @@ jobs:
     permissions:
       contents: read
     needs: [init, test]
-    if: always() && inputs.enabled && needs.init.result == 'success'
+    if: always() && needs.init.result == 'success'
     runs-on: ${{ inputs.runs-on }}
     outputs:
+      success: ${{ steps.merge.outputs.success }}
       total: ${{ steps.merge.outputs.total }}
       passed: ${{ steps.merge.outputs.passed }}
       failed: ${{ steps.merge.outputs.failed }}
@@ -220,9 +205,42 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: *actions
+      - name: Set up Java for report validation
+        uses: actions/setup-java@v6
+        with:
+          distribution: ${{ inputs.java-distribution }}
+          java-version: ${{ inputs.java-version }}
+          overwrite-settings: false
+          problem-matcher: false
       - id: merge
         uses: ./.maven-parallel-tests/merge
         with:
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
-          fail-on-failure: ${{ inputs.fail-on-failure }}
-          serial-artifact-name: ${{ inputs.compare-serial && 'baseline-serial' || '' }}
+          workers-success: ${{ needs.test.result == 'success' }}
+          shards-artifact-name: ${{ inputs.artifact-prefix }}parallel-test-shards
+          results-artifact-pattern: ${{ inputs.artifact-prefix }}test-results-*
+          serial-artifact-name: ${{ inputs.enabled && inputs.compare-serial && format('{0}baseline-serial', inputs.artifact-prefix) || '' }}
+
+  release-gate:
+    name: Require verified test results
+    needs: [init, test, merge]
+    if: always()
+    permissions: {}
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      success: ${{ steps.verify.outputs.success }}
+    steps:
+      - id: verify
+        shell: bash
+        env:
+          INIT: ${{ needs.init.result }}
+          MATRIX: ${{ needs.test.result }}
+          MERGE: ${{ needs.merge.result }}
+          VERIFIED: ${{ needs.merge.outputs.success }}
+        run: |
+          echo "init=$INIT matrix=$MATRIX merge=$MERGE verified=$VERIFIED"
+          test "$INIT" = success
+          test "$MATRIX" = success
+          test "$MERGE" = success
+          test "$VERIFIED" = true
+          echo 'success=true' >> "$GITHUB_OUTPUT"

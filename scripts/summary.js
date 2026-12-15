@@ -1,4 +1,4 @@
-import { ValidationError } from './validation.js';
+import { mavenFailures, ValidationError } from './validation.js';
 
 function escapeHtml(text) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -84,7 +84,7 @@ export function summaryMarkdown(summary, tests, result) {
   } else if (slowest > 0) {
     performance.push(`Estimated test speedup **${(total / slowest).toFixed(2)}×** (sum of JUnit times / slowest shard, excluding setup).`);
   }
-  return failuresMarkdown(failures) + [
+  return failuresMarkdown(failures) + diagnostics('Maven execution failed', mavenFailures(shards)) + [
     '### Aggregated test results',
     '',
     `Coverage validated for **${classes}** on **${count(shards.length, 'shard')}**. ${newClasses}.`,

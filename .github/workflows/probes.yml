@@ -1,0 +1,52 @@
+name: Upstream probes (not release gates)
+on:
+  schedule:
+    - cron: '47 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Maven 4, maven: '4.0.0-rc-4' }
+          - { name: JUnit 6, maven: '3.9.11', junit: '6.0.1' }
+          - { name: Quarkus runtime, maven: '3.9.11', framework: quarkus }
+          - { name: Latest Jupiter and Surefire, maven: '3.9.11', latest: true }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: bash tests/ci-maven.sh "${{ matrix.maven }}"
+      - name: Resolve upstream stable versions
+        id: upstream
+        if: matrix.latest
+        shell: python
+        run: |
+          import os, re, urllib.request, xml.etree.ElementTree as ET
+          modules = {'junit': 'org/junit/jupiter/junit-jupiter',
+                     'provider': 'org/apache/maven/plugins/maven-surefire-plugin'}
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for name, module in modules.items():
+                  url = f'https://repo.maven.apache.org/maven2/{module}/maven-metadata.xml'
+                  with urllib.request.urlopen(url, timeout=30) as response:
+                      versions = ET.parse(response).findall('versioning/versions/version')
+                  stable = [v.text for v in versions if re.fullmatch(r'\d+\.\d+\.\d+', v.text)]
+                  version = max(stable, key=lambda s: tuple(map(int, s.split('.'))))
+                  print(f'{name}={version}', file=output)
+                  print(f'{name}={version}')
+      - run: npm run test:maven
+        env:
+          MPT_FRAMEWORK: ${{ matrix.framework }}
+          MPT_JUNIT_VERSION: ${{ steps.upstream.outputs.junit || matrix.junit }}
+          MPT_PROVIDER_VERSION: ${{ steps.upstream.outputs.provider }}

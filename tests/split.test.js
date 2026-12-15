@@ -1,11 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { candidates, discoverCompiled, mavenOptions } from '../scripts/discover.js';
 import {
-  globToRegex,
-  discoverTests,
-  isAbstractTest,
   reconcile,
   binPack,
   loadDurationsFromJson,
@@ -14,81 +12,45 @@ import {
   main,
 } from '../scripts/split.js';
 
+vi.mock('../scripts/discover.js', async (importOriginal) => ({
+  ...await importOriginal(),
+  discoverCompiled: vi.fn(),
+}));
+
 const REPO_ROOT = new URL('..', import.meta.url).pathname;
 const FIXTURE_REPORTS = join(REPO_ROOT, 'fixtures/junit-reports');
 
 let tmp;
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'split-test-'));
+  discoverCompiled.mockReset().mockImplementation((project, args) => {
+    const tests = candidates(join(project, 'target/test-classes'), mavenOptions(args).goal);
+    const helpers = new Set(['org.acme.BaseTest', 'org.acme.TestClientFactory']);
+    return {
+      discovered: tests.filter((t) => !helpers.has(t.classname)).map((t) => {
+        const id = `[engine:junit-jupiter]/[class:${t.classname}]`;
+        return {
+          ...t,
+          nodes: [
+            { id, kind: 'container', parent: '', disabled: false },
+            { id: `${id}/[method:run()]`, kind: 'test', parent: id, disabled: false },
+          ],
+        };
+      }),
+      excluded: tests.filter((t) => helpers.has(t.classname)).map((t) => t.classname),
+    };
+  });
 });
 afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function writeJavaFile(root, relPath) {
-  const abs = join(root, relPath);
-  mkdirSync(join(abs, '..'), { recursive: true });
-  writeFileSync(abs, 'class Stub {}');
+function writeClass(classname) {
+  const file = join(tmp, 'target/test-classes', classname.replaceAll('.', '/') + '.class');
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, '');
+  return file;
 }
-
-describe('globToRegex', () => {
-  it('matches the Maven Surefire default patterns', () => {
-    const r = globToRegex('**/*Test.java');
-    expect(r.test('com/acme/FooTest.java')).toBe(true);
-    expect(r.test('FooTest.java')).toBe(true);
-    expect(r.test('com/acme/Foo.java')).toBe(false);
-    expect(r.test('com/acme/FooTests.java')).toBe(false);
-  });
-
-  it('matches **/IT*.java', () => {
-    const r = globToRegex('**/IT*.java');
-    expect(r.test('com/acme/ITFoo.java')).toBe(true);
-    expect(r.test('com/acme/FooIT.java')).toBe(false);
-  });
-
-  it('escapes regex metacharacters', () => {
-    const r = globToRegex('**/*.java');
-    expect(r.test('a/b/c.java')).toBe(true);
-    expect(r.test('a/b/cxjava')).toBe(false);
-  });
-
-  it('single-segment * does not cross slashes', () => {
-    const r = globToRegex('*Test.java');
-    expect(r.test('FooTest.java')).toBe(true);
-    expect(r.test('com/acme/FooTest.java')).toBe(false);
-  });
-});
-
-describe('discoverTests', () => {
-  it('finds files matching default Surefire patterns and produces FQCNs', () => {
-    writeJavaFile(tmp, 'src/test/java/com/acme/FooTest.java');
-    writeJavaFile(tmp, 'src/test/java/com/acme/BarTests.java');
-    writeJavaFile(tmp, 'src/test/java/com/acme/TestBaz.java');
-    writeJavaFile(tmp, 'src/test/java/com/acme/Plain.java');
-    const tests = discoverTests(tmp, ['src/test/java'], ['**/Test*.java', '**/*Test.java', '**/*Tests.java']);
-    expect(tests.map((t) => t.classname).sort()).toEqual([
-      'com.acme.BarTests',
-      'com.acme.FooTest',
-      'com.acme.TestBaz',
-    ]);
-  });
-
-  it('includes Failsafe IT patterns and deduplicates across source dirs', () => {
-    writeJavaFile(tmp, 'src/test/java/com/acme/FooIT.java');
-    writeJavaFile(tmp, 'src/integrationTest/java/com/acme/FooIT.java');
-    writeJavaFile(tmp, 'src/integrationTest/java/com/acme/ITBar.java');
-    const tests = discoverTests(
-      tmp,
-      ['src/test/java', 'src/integrationTest/java'],
-      ['**/IT*.java', '**/*IT.java'],
-    );
-    expect(tests.map((t) => t.classname).sort()).toEqual(['com.acme.FooIT', 'com.acme.ITBar']);
-  });
-
-  it('returns empty array when no source dirs exist', () => {
-    expect(discoverTests(tmp, ['does/not/exist'], ['**/*Test.java'])).toEqual([]);
-  });
-});
 
 describe('parseDurationsFromXml', () => {
   it('extracts <testsuite time> per name', () => {
@@ -251,10 +213,10 @@ describe('binPack', () => {
 
 describe('main (CLI integration)', () => {
   it('writes shard files, manifest, and GITHUB_OUTPUT', async () => {
-    writeJavaFile(tmp, 'src/test/java/com/acme/AlphaTest.java');
-    writeJavaFile(tmp, 'src/test/java/com/acme/BetaTest.java');
-    writeJavaFile(tmp, 'src/test/java/com/acme/GammaTest.java');
-    writeJavaFile(tmp, 'src/test/java/com/acme/DeltaTest.java');
+    writeClass('com.acme.AlphaTest');
+    writeClass('com.acme.BetaTest');
+    writeClass('com.acme.GammaTest');
+    writeClass('com.acme.DeltaTest');
     const outputDir = join(tmp, 'shards');
     const githubOutput = join(tmp, 'gh-output');
     writeFileSync(githubOutput, '');
@@ -267,6 +229,7 @@ describe('main (CLI integration)', () => {
       ],
       { GITHUB_OUTPUT: githubOutput },
     );
+    expect(discoverCompiled).toHaveBeenCalledWith(tmp, 'test', outputDir);
     expect(summary.discovered).toBe(4);
     expect(summary.matrixJson).toBe('[0,1]');
 
@@ -291,29 +254,58 @@ describe('main (CLI integration)', () => {
   it('rejects invalid split-total', async () => {
     await expect(main([`--working-directory=${tmp}`, '--split-total=0'], {})).rejects.toThrow();
     await expect(main([`--working-directory=${tmp}`, '--split-total=abc'], {})).rejects.toThrow();
+    expect(discoverCompiled).not.toHaveBeenCalled();
+  });
+
+  it('rejects legacy source filters before compiling the project', async () => {
+    await expect(main(['--test-globs=**/*Test.java'], {})).rejects.toThrow(/Source filters/);
+    await expect(main([], { INPUT_TEST_SOURCE_DIRS: 'custom' })).rejects.toThrow(/Source filters/);
+    await expect(main([], { INPUT_FAILSAFE_GLOBS: '**/*IT.java' })).rejects.toThrow(/Source filters/);
+    expect(discoverCompiled).not.toHaveBeenCalled();
+  });
+
+  it('keeps the full compiled inventory in one bucket for an unsharded run', async () => {
+    writeClass('AlphaTest');
+    writeClass('ExampleIT');
+    const result = await main([], {
+      GITHUB_WORKSPACE: tmp, INPUT_UNSHARDED: 'true', INPUT_MAVEN_ARGS: 'verify',
+    });
+    expect(result).toMatchObject({ discovered: 2, splitTotal: 1, matrixJson: '[0]' });
+    const manifest = JSON.parse(readFileSync(join(tmp, 'shards/manifest.json')));
+    expect(manifest).toMatchObject({ unsharded: true, buckets: [{ testCount: 2 }] });
   });
 });
 
 describe('Maven discovery and timing history', () => {
-  it('ignores abstract bases and interfaces, without matching comments, strings or nested helpers', () => {
-    expect(isAbstractTest('public abstract class BaseTest<T> {}', 'BaseTest')).toBe(true);
-    expect(isAbstractTest('interface BaseTest {}', 'BaseTest')).toBe(true);
-    expect(isAbstractTest('/* abstract class RealTest */ class RealTest { abstract class Helper {} }', 'RealTest')).toBe(false);
-    expect(isAbstractTest('class RealTest { String s = "abstract class RealTest"; }', 'RealTest')).toBe(false);
-  });
-
   it('discovers only Surefire for test and uses independent include files for verify', async () => {
+    const units = [
+      'AlphaTest', 'BetaTest', 'DeltaTest', 'EpsilonTest', 'GammaTest', 'SquareTest', 'ZetaTests',
+    ];
+    for (const name of [...units, 'SquareTest$Zero', 'MoreCases', 'TestClientFactory', 'BaseTest', 'ExampleIT']) {
+      writeClass(`org.acme.${name}`);
+    }
     const config = {
-      INPUT_WORKING_DIRECTORY: join(REPO_ROOT, 'fixtures/sample-maven'), GITHUB_WORKSPACE: tmp,
+      INPUT_WORKING_DIRECTORY: tmp,
       INPUT_OUTPUT_DIR: join(tmp, 'shards'), INPUT_SPLIT_TOTAL: '9',
     };
     expect(await main([], config)).toMatchObject({ discovered: 7, splitTotal: 7 });
     const result = await main(['--maven-args=verify -Pci'], config);
+    expect(discoverCompiled).toHaveBeenLastCalledWith(tmp, 'verify -Pci', config.INPUT_OUTPUT_DIR);
     expect(result).toMatchObject({ discovered: 8, splitTotal: 8 });
     const manifest = JSON.parse(readFileSync(join(config.INPUT_OUTPUT_DIR, 'manifest.json')));
-    expect(manifest.buckets.flatMap((b) => b.tests.map((t) => t.classname))).toContain('org.acme.TestClientFactory');
+    expect(manifest).toMatchObject({
+      version: 3, totalTests: 8, excluded: ['org.acme.BaseTest', 'org.acme.TestClientFactory'],
+    });
+    const assigned = manifest.buckets.flatMap((b) => b.tests.map((t) => t.classname));
+    expect(assigned.sort()).toEqual([...units, 'ExampleIT'].map((name) => `org.acme.${name}`).sort());
     for (const { index, tests } of manifest.buckets) {
       const itClass = tests[0].classname.endsWith('IT');
+      expect(tests[0].provider).toBe(itClass ? 'failsafe' : 'surefire');
+      const id = `[engine:junit-jupiter]/[class:${tests[0].classname}]`;
+      expect(tests[0].nodes).toEqual([
+        { id, kind: 'container', parent: '', disabled: false },
+        { id: `${id}/[method:run()]`, kind: 'test', parent: id, disabled: false },
+      ]);
       const file = (name) => readFileSync(join(config.INPUT_OUTPUT_DIR, `${name}-${index}.txt`), 'utf8');
       expect(file(itClass ? 'shard' : 'failsafe')).toContain('%regex[(?!).*]');
       expect(file(itClass ? 'failsafe' : 'shard')).toContain(tests[0].classname.replaceAll('.', '/') + '.java');
@@ -321,26 +313,27 @@ describe('Maven discovery and timing history', () => {
   });
 
   it('fails on zero discovery or overlapping provider patterns', async () => {
-    await expect(main([`--working-directory=${tmp}`], {})).rejects.toThrow(/No test classes/);
-    writeJavaFile(tmp, 'src/test/java/ITExampleTest.java');
+    writeClass('org.acme.TestClientFactory');
+    await expect(main([`--working-directory=${tmp}`], {})).rejects.toThrow(/No tests found by JUnit discovery/);
+    writeClass('ITExampleTest');
     await expect(main([`--working-directory=${tmp}`, '--maven-args=verify'], {})).rejects.toThrow(/both plugins/);
   });
 
   it('handles a cold start, then renames, deletions, additions and a new shard count', async () => {
     const history = join(tmp, 'durations.json');
     const args = [`--working-directory=${tmp}`, `--durations-json=${history}`];
-    writeJavaFile(tmp, 'src/test/java/OldTest.java');
-    writeJavaFile(tmp, 'src/test/java/DeleteTest.java');
-    writeJavaFile(tmp, 'src/test/java/KeepTest.java');
+    const old = writeClass('OldTest');
+    const deleted = writeClass('DeleteTest');
+    writeClass('KeepTest');
     writeFileSync(history, 'broken');
     expect(await main([...args, '--split-total=2'], {})).toMatchObject({ newTests: 3, splitTotal: 2 });
     writeFileSync(history, JSON.stringify({ durations: {
       KeepTest: 3, OldTest: 7, DeleteTest: 21, AddedTest: 1e100, RenamedTest: 'bad',
     } }));
-    rmSync(join(tmp, 'src/test/java/OldTest.java'));
-    rmSync(join(tmp, 'src/test/java/DeleteTest.java'));
-    writeJavaFile(tmp, 'src/test/java/AddedTest.java');
-    writeJavaFile(tmp, 'src/test/java/RenamedTest.java');
+    rmSync(old);
+    rmSync(deleted);
+    writeClass('AddedTest');
+    writeClass('RenamedTest');
     expect(await main([...args, '--split-total=3'], {})).toMatchObject({
       newTests: 2, historicalEntries: 1, bucketTotals: [3, 3, 3],
     });

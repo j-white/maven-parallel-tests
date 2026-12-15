@@ -47,6 +47,10 @@ describe('parseReport', () => {
     expect(() => parse('truncated')).toThrow();
   });
 
+  it('does not count a flaky pass as a clean execution', () => {
+    expect(() => parse('flaky')).toThrow(/flakyFailure.*RetryTest#eventuallyPasses/);
+  });
+
   it('parses failures and errors', () => {
     const xml = readFileSync(join(reports, 'TEST-org.example.FailingTest.xml'), 'utf8');
     const result = parseReport(xml);

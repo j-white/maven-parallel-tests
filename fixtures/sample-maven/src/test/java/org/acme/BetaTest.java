@@ -8,6 +8,7 @@ class BetaTest {
 
     @Test
     void mediumWork() throws Exception {
+        Mark.record("BetaTest.mediumWork");
         Thread.sleep(300);
         assertTrue(true);
     }

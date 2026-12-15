@@ -7,9 +7,11 @@ name: Self-test (end-to-end)
 # merge step aggregates counts as expected.
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
+    outputs:
+      verified-sha:
+        description: 'Revision that passed both hosted execution paths.'
+        value: ${{ jobs.check-wiring.outputs.verified-sha }}
   workflow_dispatch:
 
 concurrency:
@@ -22,7 +24,7 @@ permissions:
 env:
   SAMPLE_DIR: fixtures/sample-maven
   SPLIT_TOTAL: '3'
-  EXPECTED_TOTAL_TESTS: '11'
+  EXPECTED_TOTAL_TESTS: '20'
 
 jobs:
   e2e-init:
@@ -46,15 +48,12 @@ jobs:
           cache: 'maven'
           cache-dependency-path: ${{ env.SAMPLE_DIR }}/pom.xml
 
-      - name: Compile sample (no tests)
-        working-directory: ${{ env.SAMPLE_DIR }}
-        run: mvn --batch-mode --no-transfer-progress test-compile
-
       - name: Run setup action
         id: split
         uses: ./setup
         with:
           split-total: ${{ env.SPLIT_TOTAL }}
+          shards-artifact-name: e2e-shards
           maven-args: test
           working-directory: ${{ env.SAMPLE_DIR }}
           cache-key-prefix: self-test-timings
@@ -71,7 +70,7 @@ jobs:
           fi
           echo "total-tests=${{ steps.split.outputs.total-tests }}"
           if [[ "${{ steps.split.outputs.total-tests }}" != "7" ]]; then
-            echo "Expected 7 candidates (6 test classes and a helper), got ${{ steps.split.outputs.total-tests }}" >&2
+            echo "Expected 7 discovered test classes without helpers, got ${{ steps.split.outputs.total-tests }}" >&2
             exit 1
           fi
 
@@ -103,9 +102,10 @@ jobs:
         uses: ./execute
         with:
           split-index: ${{ matrix.split-index }}
+          shards-artifact-name: e2e-shards
+          results-artifact-prefix: e2e-results
           working-directory: ${{ env.SAMPLE_DIR }}
           maven-args: test
-          apply-failsafe-shard: 'false'
 
       - name: Assert per-shard XML produced
         working-directory: ${{ env.SAMPLE_DIR }}
@@ -120,6 +120,8 @@ jobs:
 
   e2e-merge:
     name: Merge & assert aggregate
+    outputs:
+      verified: ${{ steps.merge.outputs.success }}
     needs: [e2e-init, e2e-test]
     if: always() && needs.e2e-init.result == 'success'
     runs-on: ubuntu-latest
@@ -131,15 +133,18 @@ jobs:
         id: merge
         uses: ./merge
         with:
+          shards-artifact-name: e2e-shards
+          results-artifact-pattern: e2e-results-*
+          workers-success: ${{ needs.e2e-test.result == 'success' }}
           cache-key-prefix: self-test-timings
-          fail-on-failure: 'true'
-          publish-check: 'false'
 
       - name: Assert aggregated counters
         env:
+          VERIFIED: ${{ steps.merge.outputs.success }}
           SPEEDUP: ${{ steps.merge.outputs.speedup }}
         run: |
           set -euo pipefail
+          test "$VERIFIED" = true
           test -z "$SPEEDUP"
           TOTAL='${{ steps.merge.outputs.total }}'
           PASSED='${{ steps.merge.outputs.passed }}'
@@ -163,5 +168,45 @@ jobs:
           import { readFileSync } from 'node:fs';
           const { durations } = JSON.parse(readFileSync('test-durations/durations.json', 'utf8'));
           assert.ok(durations['org.acme.BetaTest'] > 0);
+          assert.ok(Object.hasOwn(durations, 'org.acme.SquareTest'));
           assert.equal(Object.hasOwn(durations, 'org.acme.TestClientFactory'), false);
           JS
+
+  unsharded:
+    name: Verify without sharding
+    uses: ./.github/workflows/maven-parallel-tests.yml
+    with:
+      working-directory: fixtures/sample-maven
+      setup-action: fixtures/test-setup
+      test-args: test -s ci-settings.xml
+      enabled: false
+      compare-serial: true
+      artifact-prefix: single-
+      cache-key-prefix: self-test-unsharded
+
+  check-wiring:
+    needs: [e2e-init, e2e-test, e2e-merge, unsharded]
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      verified-sha: ${{ steps.check.outputs.verified-sha }}
+    steps:
+      - name: Require one verified run without a serial baseline
+        id: check
+        env:
+          MATRIX_OK: ${{ needs.e2e-init.result == 'success' && needs.e2e-test.result == 'success' && needs.e2e-merge.result == 'success' && needs.e2e-merge.outputs.verified == 'true' }}
+          RESULT: ${{ needs.unsharded.result }}
+          VERIFIED: ${{ needs.unsharded.outputs.success }}
+          MATRIX: ${{ needs.unsharded.outputs.matrix-json }}
+          TOTAL: ${{ needs.unsharded.outputs.total }}
+          PASSED: ${{ needs.unsharded.outputs.passed }}
+          SPEEDUP: ${{ needs.unsharded.outputs.speedup }}
+        run: |
+          test "$MATRIX_OK" = true
+          test "$RESULT" = success
+          test "$VERIFIED" = true
+          test "$MATRIX" = '[0]'
+          test "$TOTAL" = "$EXPECTED_TOTAL_TESTS"
+          test "$PASSED" = "$EXPECTED_TOTAL_TESTS"
+          test -z "$SPEEDUP"
+          echo "verified-sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

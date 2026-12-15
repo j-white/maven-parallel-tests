@@ -8,6 +8,7 @@ class DeltaTest {
 
     @Test
     void slowestInTheSuite() throws Exception {
+        Mark.record("DeltaTest.slowestInTheSuite");
         Thread.sleep(800);
         assertEquals(42, 6 * 7);
     }

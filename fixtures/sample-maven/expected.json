@@ -1,0 +1,29 @@
+{
+  "test": [
+    "AlphaTest.cheap",
+    "AlphaTest.cheaper",
+    "BetaTest.mediumWork",
+    "GammaTest.firstSlice",
+    "GammaTest.secondSlice",
+    "DeltaTest.slowestInTheSuite",
+    "EpsilonTest.quick",
+    "EpsilonTest.quicker",
+    "EpsilonTest.quickest",
+    "ZetaTests.mediumOne",
+    "ZetaTests.mediumTwo",
+    "SquareTest.Zero.squaresToZero",
+    "SquareTest.bothSignsSquareToFour:-2",
+    "SquareTest.bothSignsSquareToFour:2",
+    "SquareTest.oneSquared:1",
+    "SquareTest.oneSquared:2",
+    "dynamic:three",
+    "dynamic:four",
+    "dynamic:left",
+    "dynamic:right"
+  ],
+  "integration": [
+    "ExampleIT.inherited",
+    "ExampleIT.Inputs.positive:1",
+    "ExampleIT.Inputs.positive:2"
+  ]
+}

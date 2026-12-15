@@ -1,7 +1,10 @@
 name: 'Parallel Maven Tests - Merge Reports'
-description: 'Validate each shard against the manifest, summarize JUnit results and cache successful timings.'
+description: 'Validate each shard against the manifest, summarize JUnit results and cache successful timings. Requires Java 17+.'
 
 inputs:
+  workers-success:
+    description: 'Set to true only when the entire test matrix succeeded.'
+    required: true
   shards-artifact-name:
     description: 'Manifest artifact produced by setup.'
     default: 'parallel-test-shards'
@@ -20,14 +23,14 @@ inputs:
   report-name:
     description: 'Display name for the optional GitHub Check.'
     default: 'Test Results'
-  fail-on-failure:
-    description: 'Fail on JUnit failures even when Maven exited successfully.'
-    default: 'true'
   publish-check:
     description: 'Publish a GitHub Check in addition to the job summary. Requires checks: write.'
     default: 'false'
 
 outputs:
+  success:
+    description: 'True only for successful workers and verified, passing test results.'
+    value: ${{ steps.merge.outputs.success }}
   total:
     description: 'Total test count across all shards.'
     value: ${{ steps.merge.outputs.total }}
@@ -80,8 +83,8 @@ runs:
         INPUT_REPORTS_DIR: ${{ runner.temp }}/merged-test-results
         INPUT_SERIAL_DIR: ${{ inputs.serial-artifact-name != '' && format('{0}/serial-test-results', runner.temp) || '' }}
         INPUT_DURATIONS_OUTPUT: ${{ inputs.durations-dir }}/durations.json
-        INPUT_FAIL_ON_FAILURE: ${{ inputs.fail-on-failure }}
-      run: node "${GITHUB_ACTION_PATH}/../scripts/merge.js"
+        INPUT_WORKERS_SUCCESS: ${{ inputs.workers-success == 'true' }}
+      run: java -jar "$GITHUB_ACTION_PATH/../dist/maven-parallel-tests.jar" merge
 
     - name: Publish unified JUnit report
       if: always() && inputs.publish-check == 'true' && steps.results.outcome == 'success'
@@ -92,11 +95,11 @@ runs:
         require_tests: true
         detailed_summary: true
         include_passed: false
-        fail_on_failure: ${{ inputs.fail-on-failure }}
+        fail_on_failure: true
 
     - name: Save validated timings
       if: >-
-        success() && steps.merge.outputs.success == 'true' &&
+        success() && inputs.workers-success == 'true' && steps.merge.outputs.success == 'true' &&
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@v6
       with:

@@ -1,0 +1,5 @@
+<testsuite name="org.acme.RetryTest" tests="1" errors="0" failures="0">
+  <testcase name="eventuallyPasses" classname="org.acme.RetryTest">
+    <flakyFailure type="java.lang.AssertionError">first attempt failed</flakyFailure>
+  </testcase>
+</testsuite>

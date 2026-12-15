@@ -2,20 +2,39 @@ name: CI
 
 on:
   pull_request:
+  schedule:
+    - cron: '17 4 * * *'
   push:
     branches: [main]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 permissions:
   contents: read
 
 jobs:
+  java-build:
+    name: Build and verify the Java distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - run: bash tests/ci-maven.sh 3.9.9
+      - run: mvn -B -ntp clean verify
+      - name: Check both shipped JARs against a clean build
+        run: java tests/Distribution.java
+      - name: Verify Java false-success mutations
+        run: npm run test:java-mutations
+
   unit-tests:
-    name: Vitest (Node ${{ matrix.node }})
+    name: Reference tests (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -34,7 +53,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check vendored runtime dependencies
+      - name: Check vendored test dependencies
         run: |
           git diff --exit-code -- node_modules
           test -z "$(git ls-files --others --exclude-standard -- node_modules)"
@@ -43,7 +62,13 @@ jobs:
         run: npm run lint
 
       - name: Run Vitest
+        env:
+          MPT_SEED: ${{ github.event_name == 'schedule' && github.run_id || '739391' }}
         run: npm run test:coverage
+
+      - name: Verify targeted false-success mutations
+        if: matrix.node == '22'
+        run: npm run test:mutations
 
       - name: Upload coverage
         if: matrix.node == '20'
@@ -68,12 +93,12 @@ jobs:
       - name: Lint workflows and example
         uses: docker://rhysd/actionlint:1.7.12
         with:
-          args: .github/workflows/ci.yml .github/workflows/self-test.yml .github/workflows/maven-parallel-tests.yml examples/caller-workflow.yml examples/with-setup.yml
+          args: .github/workflows/ci.yml .github/workflows/probes.yml .github/workflows/self-test.yml .github/workflows/maven-parallel-tests.yml examples/caller-workflow.yml examples/with-setup.yml
 
-      - name: Check runtime without npm ci
+      - name: Check the shipped CLI and test scripts
         run: |
-          node --input-type=module -e "import './scripts/split.js'; import './scripts/discover.js'; import './scripts/merge.js';"
-          shellcheck execute/run.sh
+          java -jar dist/maven-parallel-tests.jar --help
+          shellcheck execute/run.sh tests/ci-maven.sh
 
       - name: Validate action metadata
         shell: bash
@@ -90,6 +115,77 @@ jobs:
           done
           echo 'All action.yml files validated.'
 
+      - name: Verify the release gate blocks failed, skipped and unverified runs
+        run: |
+          gate=$(ruby -ryaml -e '
+            workflow = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+            job = workflow.dig("jobs", "release-gate")
+            abort "Gate must run even for skipped dependencies" unless job["if"] == "always()"
+            puts job.dig("steps", 0, "run")
+          ' .github/workflows/maven-parallel-tests.yml)
+          mock_deploy() {
+            local output="$RUNNER_TEMP/gate-output"
+            : > "$output"
+            INIT="$1" MATRIX="$2" MERGE="$3" VERIFIED="$4" GITHUB_OUTPUT="$output" bash -eo pipefail -c "$gate" &&
+              grep -qx 'success=true' "$output" && echo 'Mock deploy'
+          }
+          mock_deploy success success success true
+          for bad in failure cancelled skipped ''; do
+            if mock_deploy "$bad" success success true ||
+               mock_deploy success "$bad" success true ||
+               mock_deploy success success "$bad" true ||
+               mock_deploy success success success "$bad"; then
+              echo 'Unexpected mock deployment' >&2
+              exit 1
+            fi
+          done
+          if mock_deploy success success success false; then exit 1; fi
+
+  inventory-regression:
+    name: Maven parity (${{ matrix.name }}, JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: sample, java: '17', maven: '3.9.9', junit: '5.10.3', provider: '3.5.4' }
+          - { name: JS reference, java: '17', maven: '3.9.9' }
+          - { name: Quarkus-style, java: '25', maven: '3.9.9', framework: logging }
+    steps: &compatibility
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+          cache-dependency-path: fixtures/*-maven/pom.xml
+      - run: bash tests/ci-maven.sh "${{ matrix.maven }}"
+      - run: npm run test:reference
+        if: matrix.name == 'JS reference'
+      - run: npm run test:maven
+        if: matrix.name != 'JS reference'
+        env:
+          MPT_FRAMEWORK: ${{ matrix.framework }}
+          MPT_JUNIT_VERSION: ${{ matrix.junit }}
+          MPT_PROVIDER_VERSION: ${{ matrix.provider }}
+
+  extended-parity:
+    name: Extended parity (${{ matrix.name }}, JDK ${{ matrix.java }})
+    if: github.event_name == 'schedule' || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Jupiter 5.12, java: '21', maven: '3.9.11', junit: '5.12.2' }
+          - { name: Spring, java: '21', maven: '3.9.9', framework: spring }
+          - { name: Surefire 3.3, java: '25', maven: '3.9.9', provider: '3.3.1' }
+    steps: *compatibility
+
+  wiring:
+    name: Hosted artifact and gate checks
+    uses: ./.github/workflows/self-test.yml
+
   sample-verify:
     name: Reusable workflow with Failsafe
     uses: ./.github/workflows/maven-parallel-tests.yml
@@ -105,31 +201,69 @@ jobs:
   parity:
     name: Check comparison outputs
     needs: sample-verify
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Check counters and measured speedup
         env:
+          RESULT: ${{ needs.sample-verify.result }}
+          VERIFIED: ${{ needs.sample-verify.outputs.success }}
           TOTAL: ${{ needs.sample-verify.outputs.total }}
           PASSED: ${{ needs.sample-verify.outputs.passed }}
           SKIPPED: ${{ needs.sample-verify.outputs.skipped }}
           SPEEDUP: ${{ needs.sample-verify.outputs.speedup }}
           MATRIX: ${{ needs.sample-verify.outputs.matrix-json }}
         run: |
-          test "$TOTAL" = 15
-          test "$PASSED" = 14
+          test "$RESULT" = success
+          test "$VERIFIED" = true
+          test "$TOTAL" = 24
+          test "$PASSED" = 23
           test "$SKIPPED" = 1
           test "$MATRIX" = '[0,1,2,3]'
           node -e "if (!(Number(process.env.SPEEDUP) > 0)) process.exit(1)"
 
+      - uses: actions/checkout@v7
+      - name: Try merging without worker evidence
+        id: missing
+        uses: ./merge
+        continue-on-error: true
+        with:
+          workers-success: 'true'
+          results-artifact-pattern: nonexistent-results-*
+          cache-key-prefix: missing-evidence
+
+      - name: Require missing evidence to fail without publishing timings
+        env:
+          OUTCOME: ${{ steps.missing.outcome }}
+          VERIFIED: ${{ steps.missing.outputs.success }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$VERIFIED" != true
+          test ! -e test-durations/durations.json
+
   release:
     name: Release version tag
-    needs: [unit-tests, validate-actions, parity]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [java-build, unit-tests, validate-actions, inventory-regression, extended-parity, wiring, sample-verify, parity]
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.java-build.result == 'success' &&
+      needs.wiring.result == 'success' && needs.wiring.outputs.verified-sha == github.sha &&
+      needs.extended-parity.result == 'success' &&
+      needs.inventory-regression.result == 'success' &&
+      needs.sample-verify.result == 'success' && needs.sample-verify.outputs.success == 'true' &&
+      needs.unit-tests.result == 'success' && needs.validate-actions.result == 'success' && needs.parity.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
       - name: Publish tested tag
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" dist/maven-parallel-tests.jar dist/junit-listener.jar \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
