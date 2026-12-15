@@ -51,14 +51,14 @@ runs:
   using: 'composite'
   steps:
     - name: Download expected assignments
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: ${{ inputs.shards-artifact-name }}
         path: ${{ runner.temp }}/parallel-test-shards
 
     - name: Download results in separate artifact directories
       id: results
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         pattern: ${{ inputs.results-artifact-pattern }}
         path: ${{ runner.temp }}/merged-test-results
@@ -66,7 +66,7 @@ runs:
 
     - name: Download serial baseline
       if: inputs.serial-artifact-name != ''
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: ${{ inputs.serial-artifact-name }}
         path: ${{ runner.temp }}/serial-test-results
@@ -85,7 +85,7 @@ runs:
 
     - name: Publish unified JUnit report
       if: always() && inputs.publish-check == 'true' && steps.results.outcome == 'success'
-      uses: mikepenz/action-junit-report@5f47764eec0e1c1f19f40c8e60a5ba47e47015c5 # v5.5.1
+      uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
       with:
         report_paths: ${{ runner.temp }}/merged-test-results/**/TEST-*.xml
         check_name: ${{ inputs.report-name }}
@@ -98,7 +98,7 @@ runs:
       if: >-
         success() && steps.merge.outputs.success == 'true' &&
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ${{ inputs.durations-dir }}/durations.json
         key: ${{ inputs.cache-key-prefix }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}

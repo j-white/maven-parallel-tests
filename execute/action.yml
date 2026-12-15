@@ -58,14 +58,14 @@ runs:
   steps:
     - name: Download pre-built target/ artifact
       if: inputs.build-artifact-name != ''
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: ${{ inputs.build-artifact-name }}
         path: ${{ inputs.working-directory == '' && format('{0}/target', github.workspace) || format('{0}/target', inputs.working-directory) }}
 
     - name: Download shard inclusion files
       if: inputs.split-index != 'serial'
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: ${{ inputs.shards-artifact-name }}
         path: ${{ runner.temp }}/parallel-test-shards
@@ -85,7 +85,7 @@ runs:
 
     - name: Upload shard test results
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.results-artifact-prefix }}-${{ inputs.split-index }}
         path: ${{ runner.temp }}/parallel-test-results/

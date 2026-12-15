@@ -166,6 +166,30 @@ describe('manifest and execution validation', () => {
     expect(() => validateResults(manifest, reports)).toThrow(/Duplicate test suite/);
   });
 
+  it('accepts a single artifact extracted directly into the download directory', () => {
+    const ctx = createRun([[alpha, 'org.acme.ExampleIT']]);
+    ctx.addCandidate(helper);
+    ctx.discovery({ [helper]: false });
+    const result = validateResults(ctx.manifest, ctx.shard(0));
+    expect(result.counters.tests).toBe(6);
+    expect(result.shards.map((s) => s.index)).toEqual([0]);
+    expect(result.excluded.get(helper)).toBe('JUnit Platform');
+  });
+
+  it('uses the actual index when only one of multiple shards was uploaded', () => {
+    const ctx = createRun([[alpha], ['org.example.FailingTest']]);
+    expect(() => validateResults(ctx.manifest, ctx.shard(1)))
+      .toThrow(/Shard 1 - Failure in org.example.FailingTest#failsAssertion.*Missing results artifact for shard 0/s);
+  });
+
+  it('rejects a flat artifact with an unknown index or mixed artifact layouts', () => {
+    const ctx = createRun([[alpha]]);
+    mkdirSync(join(ctx.shard(0), 'test-results-0'));
+    expect(() => validateResults(ctx.manifest, ctx.shard(0))).toThrow('Unexpected entry in single shard artifact');
+    writeFileSync(join(ctx.shard(0), 'execution.json'), JSON.stringify({ index: 'serial', exitCode: 0, elapsedMs: 100 }));
+    expect(() => validateResults(ctx.manifest, ctx.shard(0))).toThrow('Invalid single shard completion record');
+  });
+
   it('rejects repeated suites within one shard', async () => {
     const { run, report } = createRun();
     copyFileSync(report(0, alpha), report(0, 'copy'));

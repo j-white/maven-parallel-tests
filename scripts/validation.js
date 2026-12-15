@@ -34,7 +34,24 @@ export function validateManifest(manifest) {
 function artifactDirectories(reportsDir, buckets, issues) {
   const directories = new Map();
   if (!existsSync(reportsDir)) return directories;
-  for (const entry of readdirSync(reportsDir, { withFileTypes: true })) {
+  const entries = readdirSync(reportsDir, { withFileTypes: true });
+  // download-artifact v8 extracts a single pattern match directly into path,
+  // even when merge-multiple is false. It may be the only surviving shard.
+  if (entries.some((entry) => entry.isFile() && entry.name === 'execution.json')) {
+    for (const entry of entries) {
+      const allowed = entry.isDirectory() ? ['surefire-reports', 'failsafe-reports'] : ['execution.json', 'discovery.json'];
+      if (!allowed.includes(entry.name)) issues.push(`Unexpected entry in single shard artifact: ${entry.name}`);
+    }
+    try {
+      const { index } = JSON.parse(readFileSync(join(reportsDir, 'execution.json'), 'utf8'));
+      if (!Number.isSafeInteger(index) || !buckets[index]) throw new Error('Unexpected shard index');
+      directories.set(index, reportsDir);
+    } catch (error) {
+      issues.push(`Invalid single shard completion record: ${error.message}`);
+    }
+    return directories;
+  }
+  for (const entry of entries) {
     const match = /-(\d+)$/.exec(entry.name);
     const index = match && Number(match[1]);
     if (!entry.isDirectory() || !buckets[index] || directories.has(index)) {
