@@ -22,6 +22,7 @@ The workflow uses Java 21 and `mvn test`. No npm setup is needed. For production
 | Option | Use it to |
 | --- | --- |
 | `java-version: '17'` | Choose a different JDK. |
+| `show-java-annotations: true` | Show Java compiler warnings, errors and uncaught exceptions as GitHub annotations. Off by default. |
 | `working-directory: backend` | Run from a subdirectory containing `pom.xml`. |
 | `test-args: verify` | Include integration tests when Failsafe is configured. |
 | `setup-action: .github/actions/test-setup` | Run your repo’s composite action after Java setup on each Maven runner. |

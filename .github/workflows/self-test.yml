@@ -38,6 +38,7 @@ jobs:
       - name: Setup Java 17
         uses: actions/setup-java@v6
         with:
+          problem-matcher: false
           settings-path: ${{ runner.temp }}/maven-settings
           overwrite-settings: false
           distribution: temurin
@@ -89,6 +90,7 @@ jobs:
       - name: Setup Java 17
         uses: actions/setup-java@v6
         with:
+          problem-matcher: false
           settings-path: ${{ runner.temp }}/maven-settings
           overwrite-settings: false
           distribution: temurin

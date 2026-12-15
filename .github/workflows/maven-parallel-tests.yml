@@ -27,6 +27,10 @@ on:
         description: 'JDK distribution for setup-java.'
         type: string
         default: 'temurin'
+      show-java-annotations:
+        description: 'Show Java compiler warnings, errors and uncaught exceptions as GitHub annotations on each Maven runner.'
+        type: boolean
+        default: false
       runs-on:
         description: 'Runner label for each job.'
         type: string
@@ -115,6 +119,7 @@ jobs:
         if: "!inputs.enabled || inputs.package-args != ''"
         uses: actions/setup-java@v6
         with: &java
+          problem-matcher: ${{ inputs.show-java-annotations }}
           settings-path: ${{ runner.temp }}/maven-settings
           overwrite-settings: false
           distribution: ${{ inputs.java-distribution }}
