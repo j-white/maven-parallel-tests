@@ -74,11 +74,14 @@ function readRun(dir, index, tests, manifestHash) {
   const label = index === 'serial' ? 'Serial baseline' : `Shard ${index}`;
   try {
     const record = JSON.parse(readFileSync(join(dir, 'execution.json'), 'utf8'));
+    const { mavenExitCode = record.exitCode } = record;
     if (record.index !== index || !Number.isSafeInteger(record.exitCode) ||
+        (mavenExitCode !== 0 && mavenExitCode !== record.exitCode) ||
         !Number.isSafeInteger(record.elapsedMs) || record.elapsedMs < 0) {
       throw new Error('Invalid timing, exit code or index');
     }
-    result.execution = record;
+    if (!mavenExitCode && record.exitCode) result.issues.push(`${label} worker failed after Maven succeeded`);
+    result.execution = { ...record, exitCode: mavenExitCode };
     if (record.manifestHash !== manifestHash) result.issues.push(`${label} used a different or stale manifest`);
   } catch (error) {
     result.issues.push(`${label} has no valid Maven completion record: ${error.message}`);

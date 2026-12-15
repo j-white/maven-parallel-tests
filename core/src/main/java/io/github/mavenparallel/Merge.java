@@ -24,6 +24,7 @@ public final class Merge {
     private static final Pattern ARTIFACT = Pattern.compile("-(\\d+)$");
     private static final String INDEX = "index";
     private static final String EXIT_CODE = "exitCode";
+    private static final String MAVEN_EXIT_CODE = "mavenExitCode";
     private static final String ELAPSED_MS = "elapsedMs";
     private static final String STARTED_AT_MS = "startedAtMs";
     private static final String MANIFEST_HASH = "manifestHash";
@@ -152,9 +153,13 @@ public final class Merge {
             // Do not let Jackson coerce a missing exit code to a successful zero.
             JsonNode data = completionRecord(dir);
             JsonNode exit = data.path(EXIT_CODE);
+            // Earlier records used exitCode for Maven alone.
+            JsonNode mavenExit = data.has(MAVEN_EXIT_CODE) ? data.get(MAVEN_EXIT_CODE) : exit;
             JsonNode elapsed = data.path(ELAPSED_MS);
             JsonNode started = data.path(STARTED_AT_MS);
             if (!index.equals(data.path(INDEX).asText()) || !exit.isIntegralNumber() || !exit.canConvertToInt()
+                    || !mavenExit.isIntegralNumber() || !mavenExit.canConvertToInt()
+                    || (mavenExit.intValue() != 0 && mavenExit.intValue() != exit.intValue())
                     || !elapsed.isIntegralNumber() || !elapsed.canConvertToLong()
                     || elapsed.longValue() < 0 || elapsed.longValue() > MAX_SAFE_INTEGER) {
                 throw new IllegalArgumentException("Invalid timing, exit code or index");
@@ -162,7 +167,7 @@ public final class Merge {
             String manifestHash = data.path(MANIFEST_HASH).textValue();
             if (!hash.equals(manifestHash)) issues.add(label + " used a different or stale manifest");
             long start = started.isIntegralNumber() && started.canConvertToLong() ? started.longValue() : 0;
-            return new Execution(index, exit.intValue(), start, elapsed.longValue(), manifestHash);
+            return new Execution(index, exit.intValue(), start, elapsed.longValue(), manifestHash, mavenExit.intValue());
         } catch (IOException | IllegalArgumentException e) {
             issues.add(label + " has no valid Maven completion record: " + e.getMessage());
             return null;
@@ -243,7 +248,8 @@ public final class Merge {
     private static void compare(Run serial, List<Case> cases, Summary summary) {
         Execution baseline = serial.execution();
         if (baseline != null && baseline.exitCode() != 0) {
-            summary.serial.add("Serial Maven run failed with exit code " + baseline.exitCode());
+            String stage = baseline.mavenExitCode() == 0 ? "worker" : "Maven run";
+            summary.serial.add("Serial " + stage + " failed with exit code " + baseline.exitCode());
         }
         var differences = new LinkedHashMap<List<String>, Integer>();
         for (Case test : serial.cases()) differences.merge(identity(test), 1, Integer::sum);

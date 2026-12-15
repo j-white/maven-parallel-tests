@@ -30,7 +30,7 @@ inputs:
 outputs:
   success:
     description: 'True only for successful workers and verified, passing test results.'
-    value: ${{ steps.merge.outputs.success }}
+    value: ${{ steps.results.outputs.success || steps.merge.outputs.success }}
   total:
     description: 'Total test count across all shards.'
     value: ${{ steps.merge.outputs.total }}
@@ -60,12 +60,26 @@ runs:
         path: ${{ runner.temp }}/parallel-test-shards
 
     - name: Download results in separate artifact directories
-      id: results
       uses: actions/download-artifact@v8
       with:
         pattern: ${{ inputs.results-artifact-pattern }}
         path: ${{ runner.temp }}/merged-test-results
         merge-multiple: false
+
+    # Pattern downloads succeed with zero matches. A single match is extracted flat.
+    - name: Require downloaded shard artifacts
+      id: results
+      shell: bash
+      env:
+        RESULTS_PATTERN: ${{ inputs.results-artifact-pattern }}
+      run: |
+        shopt -s nullglob
+        entries=("$RUNNER_TEMP"/merged-test-results/*)
+        if (( ${#entries[@]} == 0 )); then
+          echo "::error::No shard results downloaded for pattern: $RESULTS_PATTERN"
+          echo 'success=false' >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
 
     - name: Download serial baseline
       if: inputs.serial-artifact-name != ''
@@ -76,7 +90,7 @@ runs:
 
     - name: Validate coverage and aggregate JUnit results
       id: merge
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && steps.results.outcome == 'success' }}
       shell: bash
       env:
         INPUT_MANIFEST: ${{ runner.temp }}/parallel-test-shards/manifest.json

@@ -24,7 +24,8 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          # javac patch releases can change class bytes even with --release 17.
+          java-version: '17.0.21.1+2'
           cache: maven
       - run: bash tests/ci-maven.sh 3.9.9
       - run: mvn -B -ntp clean verify
@@ -89,6 +90,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '20'
+
+      - &java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
 
       - name: Lint workflows and example
         uses: docker://rhysd/actionlint:1.7.12
@@ -223,6 +230,7 @@ jobs:
           node -e "if (!(Number(process.env.SPEEDUP) > 0)) process.exit(1)"
 
       - uses: actions/checkout@v7
+      - *java
       - name: Try merging without worker evidence
         id: missing
         uses: ./merge
@@ -236,9 +244,11 @@ jobs:
         env:
           OUTCOME: ${{ steps.missing.outcome }}
           VERIFIED: ${{ steps.missing.outputs.success }}
+          TOTAL: ${{ steps.missing.outputs.total }}
         run: |
           test "$OUTCOME" = failure
-          test "$VERIFIED" != true
+          test "$VERIFIED" = false
+          test -z "$TOTAL"
           test ! -e test-durations/durations.json
 
   release:

@@ -7,4 +7,6 @@ runs:
       run: |
         test -x "$JAVA_HOME/bin/java"
         test -f "$GITHUB_ACTION_PATH/action.yml"
+        # Allow longer backoff for Maven Central 429s during cold matrix downloads.
+        echo "MAVEN_OPTS=${MAVEN_OPTS:-} -Daether.connector.http.retryHandler.count=6" >> "$GITHUB_ENV"
         printf '<settings/>\n' > "$GITHUB_WORKSPACE/fixtures/sample-maven/ci-settings.xml"

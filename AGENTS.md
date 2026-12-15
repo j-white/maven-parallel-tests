@@ -47,7 +47,8 @@ than replacing them. Never copy the listener into `target/test-classes`.
 
 ## Testing
 
-Use JDK 17 for the distribution build. From the repository root:
+Use the exact Temurin JDK 17 build and Maven version pinned in `java-build`
+in `.github/workflows/ci.yml`. Compiler patches change class bytes. From the repository root:
 
 ```bash
 mvn -B -ntp clean verify

@@ -55,7 +55,11 @@ final class Summary {
     void addShard(Bucket bucket, double actual, Execution execution) {
         shards.add(new Shard(bucket.index(), bucket.totalDuration(), actual, execution));
         if (execution != null && execution.exitCode() != 0) {
-            maven.add("Maven failed on shard " + bucket.index() + " with exit code " + execution.exitCode());
+            if (execution.mavenExitCode() == 0) {
+                coverage.add("Worker failed on shard " + bucket.index() + " after Maven succeeded");
+            } else {
+                maven.add("Maven failed on shard " + bucket.index() + " with exit code " + execution.exitCode());
+            }
         }
     }
 

@@ -67,7 +67,12 @@ public final class Model {
     public record Bucket(int index, double totalDuration, int testCount, List<TestClass> tests) {}
     public record Manifest(int version, String run, String optionsHash, boolean unsharded,
                            List<String> excluded, int splitTotal, int totalTests, List<Bucket> buckets) {}
-    public record Execution(String index, int exitCode, long startedAtMs, long elapsedMs, String manifestHash) {}
+    public record Execution(String index, int exitCode, long startedAtMs, long elapsedMs, String manifestHash,
+                            int mavenExitCode) {
+        public Execution(String index, int exitCode, long startedAtMs, long elapsedMs, String manifestHash) {
+            this(index, exitCode, startedAtMs, elapsedMs, manifestHash, exitCode);
+        }
+    }
     public record Case(String classname, String name, String outcome, String type, String message,
                        String cause, String location) {}
     public record Suite(Path path, String name, List<Case> cases, double time) {}

@@ -50,20 +50,22 @@ public final class Worker {
         command.environment().put(Protocol.EVENTS_ENV, events.toAbsolutePath().toString());
         long started = System.currentTimeMillis();
         long clock = System.nanoTime();
-        int status = command.start().waitFor();
+        int mavenStatus = command.start().waitFor();
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - clock);
         List<Path> reports = reports(target);
         for (Path report : reports) {
             Path folder = Files.createDirectories(results.resolve(report.getParent().getFileName()));
             Files.copy(report, folder.resolve(report.getFileName()));
         }
-        JSON.writeValue(results.resolve(EXECUTION_FILE).toFile(), new Execution(index, status, started, elapsed, hash));
+        int status = mavenStatus;
         try (var files = Files.list(events)) {
             if (reports.isEmpty() || files.findAny().isEmpty()) {
                 System.err.println(reports.isEmpty() ? "Maven produced no JUnit reports" : "Missing JUnit listener output");
                 if (status == 0) status = 1;
             }
         }
+        JSON.writeValue(results.resolve(EXECUTION_FILE).toFile(),
+                new Execution(index, status, started, elapsed, hash, mavenStatus));
         return new Result(status, shardFile);
     }
 

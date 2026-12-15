@@ -58,8 +58,8 @@ try {
       env: { ...env, MPT_EVENTS: events }, stdio: 'inherit',
     });
     const elapsedMs = Date.now() - startedAtMs;
-    const exitCode = run.status ?? 1;
-    process.exitCode = exitCode;
+    const mavenExitCode = run.status ?? 1;
+    process.exitCode = mavenExitCode;
     let count = 0;
     for (const folder of reports) {
       const dir = join('target', folder);
@@ -71,14 +71,14 @@ try {
         count++;
       }
     }
-    writeFileSync(join(results, 'execution.json'), JSON.stringify({
-      index, exitCode, startedAtMs, elapsedMs, manifestHash: digest(manifest),
-    }));
-    if (run.error) throw run.error;
     if (!count || !readdirSync(events).length) {
       console.error(!count ? 'Maven produced no JUnit reports' : 'Missing JUnit listener output');
-      process.exitCode = exitCode || 1;
+      process.exitCode = mavenExitCode || 1;
     }
+    writeFileSync(join(results, 'execution.json'), JSON.stringify({
+      index, exitCode: process.exitCode, mavenExitCode, startedAtMs, elapsedMs, manifestHash: digest(manifest),
+    }));
+    if (run.error) throw run.error;
   } finally {
     rmSync(service, { force: true });
   }

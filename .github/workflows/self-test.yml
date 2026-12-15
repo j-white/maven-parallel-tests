@@ -37,7 +37,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Setup Java 17
+      - &java
+        name: Setup Java 17
         uses: actions/setup-java@v6
         with:
           problem-matcher: false
@@ -86,16 +87,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v6
-        with:
-          problem-matcher: false
-          settings-path: ${{ runner.temp }}/maven-settings
-          overwrite-settings: false
-          distribution: temurin
-          java-version: '17'
-          cache: 'maven'
-          cache-dependency-path: ${{ env.SAMPLE_DIR }}/pom.xml
+      - *java
 
       - name: Run execute action
         id: execute
@@ -128,6 +120,12 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          overwrite-settings: false
 
       - name: Run merge action
         id: merge

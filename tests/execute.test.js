@@ -72,6 +72,8 @@ it('does not let a previous Maven run satisfy an empty shard', () => {
   const result = execute({ REPORT: 'no' });
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('no JUnit reports');
+  expect(JSON.parse(readFileSync(join(env.RESULTS_DIR, 'execution.json'))))
+    .toMatchObject({ exitCode: result.status, mavenExitCode: 0 });
   expect(existsSync(join(env.RESULTS_DIR, 'surefire-reports'))).toBe(false);
 });
 
@@ -86,6 +88,8 @@ it.each([['0', 1], ['17', 17]])('requires listener output and preserves exit %s'
   const result = execute({ STATUS: status, LISTENER: 'no' });
   expect(result.status).toBe(expected);
   expect(result.stderr).toContain('Missing JUnit listener');
+  expect(JSON.parse(readFileSync(join(env.RESULTS_DIR, 'execution.json'))))
+    .toMatchObject({ exitCode: result.status, mavenExitCode: Number(status) });
   expect(existsSync(join(dir, 'target/test-classes/sharding/Discover.class'))).toBe(false);
 });
 

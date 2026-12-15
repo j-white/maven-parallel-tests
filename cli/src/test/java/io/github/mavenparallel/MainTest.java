@@ -291,7 +291,8 @@ class MainTest {
 
             cli(EXECUTE).expect(1, "no JUnit reports");
             assertFalse(Files.exists(results.resolve(provider + "-reports")));
-            assertEquals(0, completion().exitCode());
+            assertEquals(1, completion().exitCode());
+            assertEquals(0, completion().mavenExitCode());
         }
 
         @ParameterizedTest
@@ -302,7 +303,8 @@ class MainTest {
             env.put(STATUS, String.valueOf(status));
 
             cli(EXECUTE).expect(expected, "Missing JUnit listener output");
-            assertEquals(status, completion().exitCode());
+            assertEquals(expected, completion().exitCode());
+            assertEquals(status, completion().mavenExitCode());
             assertFalse(Files.exists(project.resolve(TEST_CLASSES), NOFOLLOW_LINKS));
         }
 

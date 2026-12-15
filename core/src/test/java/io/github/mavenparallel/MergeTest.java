@@ -257,6 +257,26 @@ class MergeTest {
     }
 
     @Test
+    void distinguishesWorkerFailureFromMavenFailure() throws IOException {
+        plan(ALPHA);
+        Path serial = baseline(ALPHA);
+        completion(shard(0), new Execution("0", 1, 1000, 900, hash, 0));
+        completion(serial, new Execution("serial", 1, 1000, 2500, hash, 0));
+
+        var result = Merge.validate(manifest, hash, reports(), serial, true);
+
+        rejected(result, "Worker failed on shard 0 after Maven succeeded", "Serial worker failed");
+        assertFalse(result.summary().contains("Maven execution failed"));
+    }
+
+    @Test
+    void cannotHideMavenFailureWithSuccessfulWorkerStatus() throws IOException {
+        plan(ALPHA);
+        completion(shard(0), new Execution("0", 0, 1000, 900, hash, 17));
+        rejected(merge(), "Shard 0 has no valid Maven completion record");
+    }
+
+    @Test
     void rejectsStaleShardAndSerialRecordsAndBadTimingTogether() throws IOException {
         plan(ALPHA);
         Path serial = baseline(ALPHA);
